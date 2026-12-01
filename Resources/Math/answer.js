@@ -4,16 +4,103 @@ let previousFormulas = new Map();
 
 const inlineTokens = /\\[\*_]|\*\*|__|`+|\\\$|\$\$|\\\(|\\\[|\$(?!\s)/;
 const blockTokens = /^ {0,3}\\?(#{1,6})[ \t]+([^\r\n]*)(?:\r\n?|\n|$)|^ {0,3}(`{3,}|~{3,})[^\r\n]*(?:\r\n?|\n|$)/;
-const answerTokens = new RegExp(blockTokens.source + "|" + inlineTokens.source, "gm");
+// Recognize a table only when the next line can be a column separator.
+const tableHeader = /^(?! {4}|\t)(?=[^\r\n]*\|)([^\r\n]+)(?=\r?\n {0,3}[:|\-][ \t:|\-]*\r?$)/;
+const answerTokens = new RegExp([blockTokens, tableHeader, inlineTokens].map(r => r.source).join("|"), "gm");
+
+function tableCells(row) {
+    const line = row.trim();
+    // Pipes inside a code span or a delimited formula belong to the cell.
+    const tokens = /(`+)(?!`).*?\1(?!`)|\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|\$(?!\s)(?:\\.|[^$\\])+?(?<!\s)\$(?!\d)|\\.|\|/g;
+    const cells = [];
+    let cell = "", start = 0, divider = -1;
+    for (const match of line.matchAll(tokens)) {
+        const token = match[0];
+        cell += line.slice(start, match.index);
+        if (token === "|") {
+            if (match.index !== 0) cells.push(cell.trim());
+            cell = "";
+            divider = match.index;
+        } else {
+            cell += token === "\\|" ? "|" : match[1] ? token.replaceAll("\\|", "|") : token;
+        }
+        start = match.index + token.length;
+    }
+    if (divider < 0) return null;
+    if (divider !== line.length - 1) cells.push((cell + line.slice(start)).trim());
+    return cells;
+}
+
+function readTable(source, header, separatorStart, formulas) {
+    function lineEnd(start) {
+        const newline = source.indexOf("\n", start);
+        return newline < 0 ? source.length : newline;
+    }
+    const labels = tableCells(header);
+    const separatorEnd = lineEnd(separatorStart);
+    const divider = source.slice(separatorStart, separatorEnd).trim();
+    const columns = tableCells(divider) || [divider];
+    if (!labels?.length || columns.length !== labels.length || !columns.every(c => /^:?-+:?$/.test(c))) return null;
+
+    const align = columns.map(c => c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : "left");
+    const viewport = document.createElement("div");
+    viewport.className = "answer-table";
+    viewport.tabIndex = 0;
+    const table = document.createElement("table");
+    viewport.append(table);
+    function appendRow(section, cells, heading) {
+        const row = section.insertRow();
+        for (let i = 0; i < labels.length; i++) {
+            const cell = document.createElement(heading ? "th" : "td");
+            if (heading) cell.scope = "col";
+            cell.style.textAlign = align[i];
+            appendMarkdown(cells[i] || "", cell, formulas, false);
+            row.append(cell);
+        }
+    }
+    appendRow(table.createTHead(), labels, true);
+    const body = table.createTBody();
+    let next = Math.min(source.length, separatorEnd + 1);
+    while (next < source.length) {
+        const end = lineEnd(next);
+        const line = source.slice(next, end);
+        if (blockTokens.test(line) || /^(?: {4}|\t)/.test(line)) break;
+        const cells = tableCells(line);
+        if (!cells) break;
+        appendRow(body, cells, false);
+        next = Math.min(source.length, end + 1);
+    }
+    return {viewport, next};
+}
 
 // Build prose and code as text nodes. Only KaTeX creates math markup.
-function appendMarkdown(source, nodes, formulas, allowBlocks) {
-    const tokens = allowBlocks ? new RegExp(answerTokens) : new RegExp(inlineTokens, "g");
+function appendMarkdown(source, nodes, formulas, allowBlocks, passage = false) {
+    const tokens = passage ? /`+|\\\$|\$\$|\\\(|\\\[|\$(?!\s)/g :
+        allowBlocks ? new RegExp(answerTokens) : new RegExp(inlineTokens, "g");
     let target = nodes;
     let emphasis = "";
     let start = 0, match;
     while ((match = tokens.exec(source))) {
-        const [, hashes, title, fence] = match;
+        const [, hashes, title, fence, header] = match;
+        if (header !== undefined) {
+            const separatorStart = tokens.lastIndex + (source[tokens.lastIndex] === "\r" ? 2 : 1);
+            const table = readTable(source, header, separatorStart, formulas);
+            if (table) {
+                target.append(source.slice(start, match.index));
+                if (emphasis) nodes.append(emphasis, ...target.childNodes);
+                target = nodes;
+                emphasis = "";
+                nodes.append(table.viewport);
+                start = tokens.lastIndex = table.next;
+                continue;
+            }
+            // A mismatched separator is prose. Resume at its first inline token.
+            const first = inlineTokens.exec(header);
+            if (!first) continue;
+            first.index += match.index;
+            match = first;
+            tokens.lastIndex = first.index + first[0].length;
+        }
         if (hashes) {
             target.append(source.slice(start, match.index));
             if (emphasis) nodes.append(emphasis, ...target.childNodes);
@@ -102,13 +189,27 @@ function appendMarkdown(source, nodes, formulas, allowBlocks) {
     if (emphasis) nodes.append(emphasis, ...target.childNodes);
 }
 
-function renderAnswer(source, dark) {
-    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+function renderContent(source, node, passage = false) {
+    if (passage && !/\$|\\[([]/.test(source)) {
+        node.textContent = source;
+        return;
+    }
     const nodes = document.createDocumentFragment();
     const formulas = new Map();
-    appendMarkdown(source, nodes, formulas, true);
+    appendMarkdown(source, nodes, formulas, true, passage);
     previousFormulas = formulas;
-    answer.replaceChildren(nodes);
+    const offsets = Array.from(node.querySelectorAll(".answer-table"), t => t.scrollLeft);
+    node.replaceChildren(nodes);
+    if (offsets.some(x => x !== 0)) {
+        node.querySelectorAll(".answer-table").forEach((t, i) => { if (offsets[i]) t.scrollLeft = offsets[i]; });
+    }
+}
+
+function renderAnswer(source, dark, passageSize = 0) {
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    answer.classList.toggle("passage", passageSize > 0);
+    answer.style.fontSize = passageSize > 0 ? passageSize + "px" : "";
+    renderContent(source, answer, passageSize > 0);
 }
 
 new ResizeObserver(() => {

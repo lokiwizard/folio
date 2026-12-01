@@ -356,7 +356,13 @@ struct FloatingChat: View {
         ScrollView(.horizontal) {
             HStack(spacing: 5) {
                 ForEach(r.attachments) { source in
-                    let symbol = switch source.content { case .passage: "highlighter"; case .clip: "pin"; case .loading: "clock"; case .file: "paperclip" }
+                    let symbol = switch source.content {
+                    case .passage: "highlighter"
+                    case .clip(_, .pin): "pin"
+                    case .clip(_, .region): "viewfinder"
+                    case .loading: "clock"
+                    case .file: "paperclip"
+                    }
                     chip(symbol, source.label) { r.removeAttachment(source.id) }
                 }
             }

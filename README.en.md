@@ -8,11 +8,13 @@ Tired of flipping back ten pages to check an architecture diagram while reading 
 
 **Folio** is built from the ground up for deep paper reading—pin figures right beside the text, organize thoughts with semantic tags, drag quotes and diagrams straight into AI, and export structured Markdown notes the moment you close the PDF.
 
-**v1.1.0** · Native Apple Silicon · macOS 14 or later · English & Simplified Chinese · 3.32 MiB
+**v1.1.1** · Native Apple Silicon · macOS 14 or later · English & Simplified Chinese · 3.32 MiB
 
-[Download for Mac](https://github.com/lokiwizard/folio/releases/download/v1.1.0/Folio-arm64.zip) · [Watch the 19-second demo](docs/media/folio-ip-adapter.mp4) · [English subtitles (SRT)](docs/media/folio-ip-adapter.en.srt) · [Browse exported notes sample](docs/examples/ip-adapter/notes.en.md)
+[Download for Mac](https://github.com/lokiwizard/folio/releases/download/v1.1.1/Folio-arm64.zip) · [Watch the 19-second demo](docs/media/folio-ip-adapter.mp4) · [English subtitles (SRT)](docs/media/folio-ip-adapter.en.srt) · [Browse exported notes sample](docs/examples/ip-adapter/notes.en.md)
 
 [![Play the Folio demo: pin a figure, drag it into Ask AI, and draw on the diagram](docs/media/en/folio-film-cover.webp)](docs/media/folio-ip-adapter.mp4)
+
+For Windows x64 installation, builds and verification, see the [Windows desktop client](https://github.com/lokiwizard/folio/blob/windows/folio-v1.1/windows/README.md).
 
 ---
 
@@ -30,11 +32,11 @@ Tired of flipping back ten pages to check an architecture diagram while reading 
 
 ### 01 | Pinned Figures: Keep architectures and equations in view
 
-Nothing breaks focus like jumping back and forth across a dozen pages just to verify a diagram. With Folio’s dashed rectangle tool, draw around any figure, table, or equation and click **Pin**. The crop stays anchored in your right sidebar no matter how far ahead you scroll—and clicking its blue page badge jumps straight back to the source.
+Nothing breaks focus like jumping back and forth across a dozen pages just to verify a diagram. With Folio’s dashed rectangle tool, draw around any figure, table, or equation and click **Pin**. The crop stays in the right sidebar as you scroll. Click the page number at the bottom left of the card to return to the figure. To ask about the figure directly, choose **Ask AI** in the selection toolbar. Folio attaches the crop to the current conversation.
 
 ![Folio showing a paper page alongside pinned figure cards in the right sidebar](docs/media/en/ip-adapter-compare.webp)
 
-*Pinned figure cards stay beside the text. Click any card’s blue page number to return to the original figure.*
+*Pinned figure cards stay beside the text. Click a card’s page number to return to the original figure.*
 
 Need to present a diagram in lab meeting? Open the pinned preview to annotate directly with pens, arrows, shapes, and text boxes. **Copy Image** carries your local markup straight onto the clipboard, ready for your slides.
 
@@ -72,7 +74,7 @@ Folio also includes **lossless page extraction** (custom page ordering and passw
 
 ## Install and open a paper
 
-1. Download and unzip [Folio-arm64.zip](https://github.com/lokiwizard/folio/releases/download/v1.1.0/Folio-arm64.zip). If you build from source, the app is in `dist/Folio.app`.
+1. Download and unzip [Folio-arm64.zip](https://github.com/lokiwizard/folio/releases/download/v1.1.1/Folio-arm64.zip). If you build from source, the app is in `dist/Folio.app`.
 2. Drag `Folio.app` into **Applications** in Finder and open it. Quit any earlier version before updating. If your older copy has a Chinese filename, rename it to `Folio.app` before replacing it. Your settings and reading history carry over.
 3. Press **⌘O** or drop a PDF into the window. Reopen it later from **Recently opened**. For an encrypted PDF, enter the document password when prompted.
 
@@ -91,8 +93,8 @@ Reading, annotation, math rendering (KaTeX), and page extraction (qpdf) work com
 | --- | --- |
 | Navigate | Switch between thumbnails, outline, and bookmarks in the left sidebar. **⌘L** jumps to a page and **⌘D** bookmarks your place. After following a figure or citation link, **⌘[** takes you back. |
 | Adjust the view | The bottom bar offers continuous or single-page reading, fit to width, fit to page, and rotation. Zoom with **Control + scroll**. Use the arrows, Space, or Page Up/Down to scroll, Home/End to jump, and **⌃⌘F** for full screen. |
-| Search and select | **⌘F** searches the PDF text layer. Drag across text and click **Highlight** beside the selection. Use the rectangle tool for figures, equations, or a scanned page. |
-| Find an annotation | In **Marks**, search by passage, card name, or comment, or filter by tag. Click a page number to revisit the passage, **Show full text** to expand it, or the pencil to comment. |
+| Search and select | **⌘F** searches the PDF text layer. Drag across text and click **Highlight** to use the default tag, or click the adjacent arrow to choose another tag. Use the rectangle tool for figures, equations, or a scanned page. |
+| Find an annotation | In **Marks**, search by passage, card name, or comment, or filter by tag. Click a page number to revisit the passage, **Show full text** to expand it, or hover over the card and click the pencil to add a comment. Click an existing comment to edit it. |
 | Remove a highlight | Click the marked passage and choose **Remove highlight**. Deleting its sidebar card also clears the mark on the page. **Undo** restores the highlight, tag, and comment together. |
 | Read existing highlights | Standard highlights made in other PDF readers enter the default category. You can retag, comment on, or delete them. The built-in **Limitation**, **Question**, **Contribution**, **Writing reference**, and **Default** tags have distinct colors. Adjust them in **Settings → Semantic highlights**. |
 | Set up the workspace | With the left sidebar closed, drag the right divider as far as the center for an even split. Folio remembers the two-pane proportion and the three-pane sidebar width independently. **Settings → Appearance** controls light, dark, or system appearance and glass strength. Use the globe on the library screen or the reader’s More menu to switch languages. |

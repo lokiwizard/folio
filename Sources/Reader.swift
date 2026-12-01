@@ -121,6 +121,13 @@ final class Reader: ObservableObject {
         guard let saved = savedService(for: draft) else { throw ReaderError(L("请输入该服务地址对应的 API Key。")) }
         return try secrets.get(saved.keyID)
     }
+    func testService(_ draft: Profile, input: String) async throws {
+        _ = try draft.validatedBase()
+        let key = try serviceKey(for: draft, input: input)
+        let probe = [ChatLine(role: "user", text: "Reply OK.")]
+        if let askModel { _ = try await askModel(draft, probe) }
+        else { _ = try await AIClient.send(profile: draft, key: key, history: probe) }
+    }
     private func writeServices(_ next: Preferences) throws {
         guard prefsReadable else { throw ReaderError(bilingual("无法读取本机设置。", "Could not read local settings.")) }
         try store.write(next, to: "library.json")
@@ -466,9 +473,19 @@ final class Reader: ObservableObject {
     }
     func dismissFind() { showFind = false; query = ""; startSearch() }
     func addBookmark() {
-        let d = pdf?.currentDestination
-        let idx = d?.page.flatMap { document?.index(for: $0) } ?? pageIndex
-        state.bookmarks.append(Bookmark(name: "第 \(idx + 1) 页", page: idx, point: d?.point, automatic: true))
+        guard let view = pdf, let doc = view.document, let page = view.currentPage else { return }
+        let index = doc.index(for: page)
+        var point: CGPoint?
+        if let destination = view.currentDestination, destination.page === page {
+            point = destination.point
+        } else {
+            // In continuous mode the viewport can start on the previous page while the page counter already shows this one.
+            let visible = view.convert(page.bounds(for: view.displayBox), from: page).intersection(view.bounds)
+            if !visible.isEmpty {
+                point = view.convert(CGPoint(x: visible.minX, y: view.isFlipped ? visible.minY : visible.maxY), to: page)
+            }
+        }
+        state.bookmarks.append(Bookmark(name: pageName(index), page: index, point: point, automatic: true))
         showLeft = true; nav = .marks
     }
     func setRegionMode(_ value: Bool) {
@@ -679,7 +696,7 @@ final class Reader: ObservableObject {
         if let pin = state.pins.first(where: { $0.id == id }) { copyImage(pin.source, drawing: pin.drawing ?? []) }
     }
     private func copyImage(_ source: Anchor, drawing: [PinStroke] = []) {
-        guard let document, let image = ClipRenderer.image(source, in: document, maxEdge: 4096, scale: 3, drawing: drawing) else {
+        guard let document, document.allowsCopying, let image = ClipRenderer.image(source, in: document, maxEdge: 4096, scale: 3, drawing: drawing) else {
             error = L("无法复制这张图片。")
             return
         }
@@ -821,10 +838,24 @@ final class Reader: ObservableObject {
         else { saveCurrentChat() }
     }
     func askSelection() {
-        guard !sending, let cite = selectedCitation() else { return }
-        if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { question = L("请解释这段文字。") }
-        chatError = ""; composerOpen = true; wholePaper = false; citation = cite; panel = .chat; showRight = true
-        pdf?.clearSelection()
+        guard !sending, document?.allowsCopying == true else { return }
+        let textPrompt = L("请解释这段文字。")
+        let imagePrompt = bilingual("请解释框选的内容。", "Explain the selected image.")
+        let prompt: String
+        if let region {
+            guard let page = document?.safePage(region.page), !page.bounds(for: .cropBox).intersection(region.rect).isEmpty else { return }
+            attachments.append(ChatAttachment(region: region))
+            setRegionMode(false)
+            prompt = imagePrompt
+        } else if let cite = selectedCitation() {
+            citation = cite
+            pdf?.clearSelection()
+            prompt = textPrompt
+        } else { return }
+        if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || question == textPrompt || question == imagePrompt {
+            question = prompt
+        }
+        chatError = ""; composerOpen = true; wholePaper = false; panel = .chat; showRight = true
     }
     func attachCard(_ ref: CardReference) {
         guard !sending, ref.document == key, !attachments.contains(where: { $0.id == ref.id }) else { return }
@@ -847,8 +878,10 @@ final class Reader: ObservableObject {
     var hasQuestionInput: Bool { !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || fileNames != nil }
     private var fileNames: [String]? {
         let names = attachments.compactMap { item -> String? in
-            if case .file = item.content { return item.title }
-            return nil
+            switch item.content {
+            case .file, .clip(_, .region): return item.label
+            default: return nil
+            }
         }
         return names.isEmpty ? nil : names
     }
@@ -901,18 +934,20 @@ final class Reader: ObservableObject {
         let fullSource = pageThumbnails
         let pageExtra = includePage ? pageName(pageIndex) + "\n" + contextPageText : nil
         let rotations = state.rotations, previews = pinPreviews, tags = prefs.tags
+        let canCopy = document?.allowsCopying == true
         for source in attachments {
             switch source.content {
             case let .passage(text, pages, tag):
                 parts.append([source.title, tags.first { $0.id == tag }?.displayName,
                               pages.map(pageName).joined(separator: ", "), text].compactMap { $0 }.joined(separator: "\n"))
-            case let .clip(anchor):
+            case let .clip(anchor, kind):
+                guard canCopy else { throw ReaderError(bilingual("这份 PDF 限制了复制。", "This PDF restricts copying.")) }
                 let clip = Pin(id: source.id, source: anchor)
                 guard let image = await previews?.jpeg(for: clip, rotation: rotations[anchor.page]) else {
-                    throw ReaderError(bilingual("无法读取便签图片。", "Could not read the pinned image."))
+                    throw ReaderError(bilingual("无法读取图片。", "Could not read the image."))
                 }
                 images.append(image)
-                parts.append([source.title ?? bilingual("便签图片", "Pinned image"), pageName(anchor.page)].joined(separator: " · "))
+                parts.append([source.title ?? kind.name, pageName(anchor.page)].joined(separator: " · "))
             case .loading: throw ReaderError(bilingual("正在读取附件。", "Reading attachments."))
             case let .file(file):
                 parts.append([source.label, file.text].filter { !$0.isEmpty }.joined(separator: "\n"))

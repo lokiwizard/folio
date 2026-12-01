@@ -59,12 +59,17 @@ struct SectionEmpty: View {
     var symbol: String
     var title: String
     var detail: String
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 23, weight: .light)).foregroundStyle(PaperStyle.accent)
-                .frame(width: 46, height: 46).background(PaperStyle.tint, in: RoundedRectangle(cornerRadius: 12))
+        VStack(spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 24, weight: .regular))
+                .foregroundStyle(.secondary).padding(.bottom, 2).accessibilityHidden(true)
             Text(title).font(.system(size: 16, weight: .semibold))
             if !detail.isEmpty { Text(detail).font(.system(size: 14)).foregroundStyle(PaperStyle.muted).multilineTextAlignment(.center).lineSpacing(3) }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action).buttonStyle(.bordered).padding(.top, 4)
+            }
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -72,44 +77,53 @@ struct SidebarTabs<Item: Hashable>: View {
     let items: [Item]
     let selection: Item
     let title: (Item) -> String
-    let icon: (Item) -> String
     var count: (Item) -> Int? = { _ in nil }
     let select: (Item) -> Void
 
     var body: some View {
-        HStack(spacing: 1) {
-            ForEach(items, id: \.self) { item in
-                let active = item == selection
-                Button { select(item) } label: {
-                    ViewThatFits(in: .horizontal) {
-                        segment(item, active: active, showIcon: true)
-                        segment(item, active: active, showIcon: false)
-                    }
-                    .frame(maxWidth: .infinity).frame(height: 28)
-                    .background { if active {
-                        RoundedRectangle(cornerRadius: 7).fill(PaperStyle.surface)
-                            .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
-                    } }
-                }.buttonStyle(ReaderButtonStyle()).accessibilityLabel(title(item))
-                    .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }.padding(2).background(Color.primary.opacity(0.062), in: RoundedRectangle(cornerRadius: 9))
+        let labels = items.map { item in
+            let value = count(item) ?? 0
+            return value > 0 ? "\(title(item))  \(value)" : title(item)
+        }
+        SidebarSegments(labels: labels, selected: items.firstIndex(of: selection) ?? -1) { index in
+            if items.indices.contains(index) { select(items[index]) }
+        }.frame(maxWidth: .infinity)
             .padding(.horizontal, 9).padding(.vertical, 10)
     }
+}
 
-    private func segment(_ item: Item, active: Bool, showIcon: Bool) -> some View {
-        HStack(spacing: 5) {
-            if showIcon {
-                Image(systemName: icon(item)).font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(active ? Color.blue : PaperStyle.muted)
-            }
-            Text(title(item)).font(.system(size: 14, weight: active ? .semibold : .medium)).lineLimit(1)
-            if active, let value = count(item) {
-                Text(String(value)).font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
-            }
-        }.foregroundStyle(active ? PaperStyle.text : PaperStyle.muted).fixedSize()
+private struct SidebarSegments: NSViewRepresentable {
+    let labels: [String]
+    let selected: Int
+    let select: (Int) -> Void
+
+    final class Coordinator: NSObject {
+        var select: (Int) -> Void
+        init(select: @escaping (Int) -> Void) { self.select = select }
+        @objc func changed(_ control: NSSegmentedControl) { select(control.selectedSegment) }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(select: select) }
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl()
+        control.controlSize = .large
+        control.segmentStyle = .rounded
+        control.segmentDistribution = .fillEqually
+        control.trackingMode = .selectOne
+        control.target = context.coordinator
+        control.action = #selector(Coordinator.changed(_:))
+        return control
+    }
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.select = select
+        if control.segmentCount != labels.count { control.segmentCount = labels.count }
+        for (index, label) in labels.enumerated() where control.label(forSegment: index) != label {
+            control.setLabel(label, forSegment: index)
+        }
+        if control.selectedSegment != selected { control.selectedSegment = selected }
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
+        let ideal = nsView.intrinsicContentSize
+        return CGSize(width: proposal.width ?? ideal.width, height: ideal.height)
     }
 }
 

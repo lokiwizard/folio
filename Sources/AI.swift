@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum Provider: String, CaseIterable, Codable, Identifiable {
     case openAI = "OpenAI", anthropic = "Anthropic", google = "Google Gemini", deepSeek = "DeepSeek"
@@ -74,9 +75,19 @@ struct Profile: Codable, Identifiable, Equatable {
 }
 
 struct ChatAttachment: Identifiable {
+    enum ClipKind {
+        case pin, region
+
+        var name: String {
+            switch self {
+            case .pin: return bilingual("便签图片", "Pinned image")
+            case .region: return bilingual("框选图片", "Selected image")
+            }
+        }
+    }
     enum Content {
         case passage(text: String, pages: [Int], tag: UUID?)
-        case clip(Anchor)
+        case clip(Anchor, ClipKind)
         case loading
         case file(ChatFile)
     }
@@ -92,13 +103,19 @@ struct ChatAttachment: Identifiable {
     init(_ pin: Pin) {
         id = pin.id
         title = pin.customTitle
-        content = .clip(pin.source)
+        content = .clip(pin.source, .pin)
+    }
+    init(region: Anchor) {
+        id = UUID()
+        title = nil
+        content = .clip(region, .region)
     }
     var label: String {
         if let title { return title }
         switch content {
         case let .passage(text, pages, _): return text.isEmpty ? pages.map(pageName).joined(separator: ", ") : text
-        case let .clip(anchor): return pageName(anchor.page)
+        case let .clip(anchor, .pin): return pageName(anchor.page)
+        case let .clip(anchor, .region): return [pageName(anchor.page), ClipKind.region.name].joined(separator: " · ")
         case .loading, .file: return L("文件")
         }
     }
@@ -298,33 +315,55 @@ enum AIClient {
         return (delta?["content"] as? String ?? "", choice?["finish_reason"] is String)
     }
 
-    static func stream(_ profile: Profile, _ history: [ChatLine], key: String, configuration: URLSessionConfiguration = .ephemeral, update: @MainActor (String) -> Void) async throws -> String {
+    static func stream(_ profile: Profile, _ history: [ChatLine], key: String, configuration: URLSessionConfiguration = .ephemeral, update: @escaping @MainActor (String) -> Void) async throws -> String {
         let req = try request(profile: profile, key: key, history: history, streaming: true)
         let session = URLSession(configuration: configuration, delegate: DirectOnly(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: req)
         try validate(response)
-        var answer = "", finished = false
-        var lastUpdate = Date.distantPast
         if response.mimeType == "application/json" {
             var data = Data()
             for try await byte in bytes { data.append(byte) }
             return try decode(data, provider: profile.provider)
         }
-        for try await line in bytes.lines where line.hasPrefix("data:") {
-            try Task.checkCancellation()
-            let value = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if value == "[DONE]" { finished = true; break }
-            let event = try streamEvent(Data(value.utf8), provider: profile.provider)
-            answer += event.text
-            if !event.text.isEmpty && Date().timeIntervalSince(lastUpdate) >= 0.05 {
-                await update(answer)
-                lastUpdate = Date()
+        // A pause between network events must not strand the last chunk of a burst.
+        // Reading the shared snapshot only on delivery avoids copying the growing answer per token.
+        let latest = OSAllocatedUnfairLock(initialState: "")
+        let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        return try await withThrowingTaskGroup(of: Void.self) { group in
+            defer { signal.finish() }
+            group.addTask {
+                var deliveredBytes = 0
+                for await _ in changes {
+                    // Notifications buffered during the delay can refer to an already delivered snapshot.
+                    if latest.withLock({ $0.utf8.count }) == deliveredBytes { continue }
+                    try await Task.sleep(for: .milliseconds(50))
+                    try Task.checkCancellation()
+                    let snapshot = latest.withLock { $0 }
+                    deliveredBytes = snapshot.utf8.count
+                    await update(snapshot)
+                }
             }
-            if event.done { finished = true; break }
+            var started = false, finished = false
+            for try await line in bytes.lines where line.hasPrefix("data:") {
+                try Task.checkCancellation()
+                let value = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if value == "[DONE]" { finished = true; break }
+                let event = try streamEvent(Data(value.utf8), provider: profile.provider)
+                if !event.text.isEmpty {
+                    latest.withLock { $0 += event.text }
+                    if started {
+                        signal.yield(())
+                    } else if event.text.contains(where: { !$0.isWhitespace }) {
+                        started = true
+                        await update(latest.withLock { $0 })
+                    }
+                }
+                if event.done { finished = true; break }
+            }
+            guard finished, started else { throw ReaderError(bilingual("回答中断或为空，请重试。", "The response was interrupted or empty. Please retry.")) }
+            return latest.withLock { $0 }
         }
-        guard finished, !answer.isEmpty else { throw ReaderError(bilingual("回答中断或为空，请重试。", "The response was interrupted or empty. Please retry.")) }
-        return answer
     }
 
     static func send(profile: Profile, key: String, history: [ChatLine]) async throws -> String {

@@ -152,9 +152,12 @@ private struct TagsSettings: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("语义标签")).font(.headline)
             ScrollView {
-                VStack(spacing: 8) {
-                    ForEach(r.prefs.tags) { tag in TagRow(r: r, tag: tag).padding(.horizontal, 9).padding(.vertical, 4).sidebarCardSurface() }
-                }.padding(2)
+                VStack(spacing: 0) {
+                    ForEach(r.prefs.tags) { tag in
+                        TagRow(r: r, tag: tag).padding(.horizontal, 4).padding(.vertical, 6)
+                        if tag.id != r.prefs.tags.last?.id { Divider().padding(.leading, 29) }
+                    }
+                }
             }
             Button { let tag = SemanticTag(name: L("新标签"), ink: .blue); r.prefs.tags.append(tag); r.persistPreferences() } label: { Label(L("添加标签"), systemImage: "plus") }.hoverHighlight()
         }
@@ -178,15 +181,15 @@ private struct TagRow: View {
     }
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(Color(nsColor: tag.ink.color)).frame(width: 13, height: 13)
+            Circle().fill(Color(nsColor: tag.ink.color)).frame(width: 13, height: 13).accessibilityHidden(true)
             TextField(L("标签名称"), text: Binding(get: { name }, set: { name = $0; edited = true }))
-                .textFieldStyle(.roundedBorder).focused($naming)
+                .textFieldStyle(.plain).focused($naming)
                 .onSubmit(saveName).onChange(of: naming) { _, focused in if !focused { saveName() } }
                 .onDisappear(perform: saveName)
+            if r.prefs.defaultTagID == tag.id { Image(systemName: "star.fill").font(.system(size: 13)).foregroundStyle(.secondary).help(L("默认")).accessibilityLabel(L("默认")) }
             Picker(L("颜色"), selection: Binding(get: { tag.ink }, set: { var edit = tag; edit.ink = $0; r.updateTag(edit) })) {
                 ForEach(Ink.allCases) { Text($0.title).tag($0) }
             }.labelsHidden().frame(width: 95).hoverHighlight()
-            if r.prefs.defaultTagID == tag.id { Image(systemName: "star.fill").font(.system(size: 13)).foregroundStyle(.secondary).help(L("默认")).accessibilityLabel(L("默认")) }
             Menu {
                 Button(L("设为默认标签")) { r.prefs.defaultTagID = tag.id; r.persistPreferences() }
                     .disabled(r.prefs.defaultTagID == tag.id)
@@ -198,10 +201,20 @@ private struct TagRow: View {
 }
 
 private struct ServiceSettings: View {
+    private enum Confirmation {
+        case connected
+        case saved(Profile)
+        var text: String {
+            switch self {
+            case .connected: L("连接成功，模型已返回文本。")
+            case .saved(let service): L("已保存，当前使用 ") + service.title
+            }
+        }
+    }
     @ObservedObject var r: Reader
     @Binding var draft: Profile
     @Binding var secret: String
-    @State private var feedback = ""
+    @State private var feedback: Result<Confirmation, Error>?
     @State private var testing = false
     @State private var confirmingDelete = false
     @State private var choosingModel = false
@@ -216,7 +229,7 @@ private struct ServiceSettings: View {
                             ForEach(r.prefs.profiles) { service in
                                 Button((service.id == r.prefs.active ? "✓ " : "") + service.title + " · " + service.base) {
                                     do { load(try r.saveService(service, key: "")) }
-                                    catch { feedback = error.localizedDescription }
+                                    catch { feedback = .failure(error) }
                                 }
                             }
                         } label: { Text(bilingual("已保存的服务", "Saved services")) }
@@ -250,54 +263,68 @@ private struct ServiceSettings: View {
                     }
                     GridRow {
                         Text("API Key")
-                        SecureField(existing == nil ? L("输入密钥") : L("留空沿用原密钥，输入可替换"), text: $secret)
+                        SecureField(existing == nil ? L("输入密钥") : L("留空沿用原密钥，输入可替换"), text: Binding(get: { secret }, set: { value in
+                            secret = value
+                            draft.modelCatalog = value.isEmpty ? existing?.modelCatalog : nil
+                            feedback = nil
+                        }))
                             .textFieldStyle(.roundedBorder)
-                            .onChange(of: secret) { _, value in
-                                draft.modelCatalog = value.isEmpty ? existing?.modelCatalog : nil
-                            }
                     }
                     GridRow {
                         Text(L("模型 ID"))
                         HStack {
-                            TextField(L("输入模型或推理接入点 ID"), text: $draft.model).textFieldStyle(.roundedBorder)
+                            TextField(L("输入模型或推理接入点 ID"), text: Binding(get: { draft.model }, set: selectModel)).textFieldStyle(.roundedBorder)
                             Button(bilingual("选择模型", "Choose model")) { choosingModel = true }.hoverHighlight()
                                 .popover(isPresented: $choosingModel) {
                                     ServiceModelPicker(service: draft, fetch: {
                                         let models = try await AIClient.models(profile: draft, key: r.serviceKey(for: draft, input: secret))
                                         try Task.checkCancellation()
                                         draft.modelCatalog = models
-                                    }, select: { model in draft.model = model; choosingModel = false })
+                                    }, select: { model in selectModel(model); choosingModel = false })
                                 }
                         }
                     }
                 }
                 HStack {
-                    Button(L("测试连接")) { test() }.hoverHighlight()
+                    Button(L("测试连接")) { test() }.hoverHighlight().accessibilityIdentifier("service.test")
                     if testing { ProgressView().controlSize(.small) }
                     Spacer()
                     Button(L("保存并使用")) { save() }.buttonStyle(.borderedProminent).hoverHighlight()
                 }
-                if !feedback.isEmpty { Text(feedback).font(.callout).textSelection(.enabled) }
+                if let feedback {
+                    Group {
+                        switch feedback {
+                        case .success(let confirmation):
+                            Label(confirmation.text, systemImage: "checkmark.circle.fill").foregroundStyle(Color(nsColor: .systemGreen))
+                                .accessibilityIdentifier("service.success")
+                        case .failure(let error):
+                            Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color(nsColor: .systemRed))
+                                .accessibilityIdentifier("service.failure")
+                        }
+                    }.font(.callout).textSelection(.enabled)
+                }
                 Divider()
                 Text(bilingual("每个服务地址只需保存一次密钥。点「选择模型」获取账号可用的模型，也可以直接填写模型 ID。",
                                "Save one key per service endpoint. Choose a model from your account or enter a model ID."))
                     .font(.system(size: 13)).foregroundStyle(PaperStyle.muted).lineSpacing(3)
             }.padding(15).sidebarCardSurface().padding(1).disabled(testing)
         }.onDisappear { testTask?.cancel() }
+            .onChange(of: r.language) { if case .failure? = feedback { feedback = nil } }
             .alert(bilingual("删除这项服务及其密钥？", "Delete this service and its key?"), isPresented: $confirmingDelete) {
                 Button(L("取消"), role: .cancel) {}
                 Button(L("删除"), role: .destructive) {
                     guard let existing else { return }
                     do { try r.deleteService(existing.id); load(r.profile ?? Profile(.openAI)) }
-                    catch { feedback = error.localizedDescription }
+                    catch { feedback = .failure(error) }
                 }
             }
     }
-    private func load(_ service: Profile) { secret = ""; draft = service; feedback = ""; choosingModel = false }
+    private func load(_ service: Profile) { secret = ""; draft = service; feedback = nil; choosingModel = false }
+    private func selectModel(_ model: String) { draft.model = model; feedback = nil }
     private func changeAddress(_ address: String) {
         var service = Profile(draft.provider)
         service.base = address
-        if draft.sharesService(with: service) { draft.base = address; return }
+        if draft.sharesService(with: service) { draft.base = address; feedback = nil; return }
         if let saved = r.savedService(for: service) { service = saved; service.base = address }
         load(service)
     }
@@ -305,23 +332,18 @@ private struct ServiceSettings: View {
         do {
             let saved = try r.saveService(draft, key: secret)
             load(saved)
-            feedback = L("已保存，当前使用 ") + saved.title
-        } catch { feedback = error.localizedDescription }
+            feedback = .success(.saved(saved))
+        } catch { feedback = .failure(error) }
     }
     private func test() {
-        do {
-            _ = try draft.validatedBase()
-            let key = try r.serviceKey(for: draft, input: secret)
-            let p = draft
-            testing = true; feedback = ""
-            testTask = Task {
-                defer { testing = false }
-                do {
-                    _ = try await AIClient.send(profile: p, key: key, history: [ChatLine(role: "user", text: "Reply OK.")])
-                    if !Task.isCancelled { feedback = L("连接成功，模型已返回文本。") }
-                } catch { if !Task.isCancelled { feedback = error.localizedDescription } }
-            }
-        } catch { feedback = error.localizedDescription }
+        testing = true; feedback = nil
+        testTask = Task {
+            defer { testing = false }
+            do {
+                try await r.testService(draft, input: secret)
+                if !Task.isCancelled { feedback = .success(.connected) }
+            } catch { if !Task.isCancelled { feedback = .failure(error) } }
+        }
     }
 }
 

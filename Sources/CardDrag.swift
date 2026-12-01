@@ -318,11 +318,19 @@ final class ReaderWindow: NSWindow {
                 transcriptMarker?.rememberPosition()
                 return
             }
+            // The inspector scrolls vertically. A wide equation handles horizontal gestures itself.
+            var hit = contentHit(at: point)
+            while let view = hit {
+                if view.identifier == MathSurface.passageIdentifier, let inspector = view.enclosingScrollView {
+                    inspector.scrollWheel(with: event)
+                    return
+                }
+                hit = view.superview
+            }
         }
         switch event.type {
-        case .cursorUpdate where attachedSheet == nil && contentHit(at: event.locationInWindow) is ResizeEdge.Handle:
-            NSCursor.resizeLeftRight.set()
-            return
+        case .cursorUpdate where attachedSheet == nil:
+            if let cursor = hoverCursor(for: event) { cursor.set(); return }
         case .scrollWheel where attachedSheet == nil:
             let point = event.window == nil ? convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
             if event.modifierFlags.intersection([.control, .command, .option]) == .control {
@@ -347,7 +355,9 @@ final class ReaderWindow: NSWindow {
             }
         case .leftMouseDown:
             endTextSelection()
-            if contentHit(at: event.locationInWindow) is ResizeEdge.Handle { break }
+            let hit = contentHit(at: event.locationInWindow)
+            if hit is ResizeEdge.Handle || hit?.identifier == AnnotationPassage.selectionID { break }
+            if hit is NSScroller { NSCursor.arrow.set() }
             if attachedSheet == nil, let paper = paper(at: event.locationInWindow) {
                 makeFirstResponder(paper)
                 paper.focusHighlight(for: event)
@@ -405,15 +415,7 @@ final class ReaderWindow: NSWindow {
             NSCursor.iBeam.set()
         case .mouseMoved, .leftMouseUp:
             endTextSelection()
-            if attachedSheet == nil {
-                var hit = contentHit(at: event.locationInWindow)
-                while let view = hit {
-                    if view is ResizeEdge.Handle { NSCursor.resizeLeftRight.set(); break }
-                    if let editor = view as? NSTextView, editor.isEditable { NSCursor.iBeam.set(); break }
-                    if let paper = view as? PaperView { paper.setCursorFor(paper.areaOfInterest(forMouse: event)); break }
-                    hit = view.superview
-                }
-            }
+            if attachedSheet == nil { hoverCursor(for: event)?.set() }
         default: break
         }
         // Native scrollers can track the whole gesture inside mouseDown.
@@ -439,9 +441,39 @@ final class ReaderWindow: NSWindow {
         guard let content = contentView, let parent = content.superview else { return nil }
         return content.hitTest(parent.convert(point, from: nil))
     }
+    func pointerIsOverScroller(in paper: PaperView) -> Bool {
+        let point = mouseLocationOutsideOfEventStream
+        guard let scroll = paper.documentView?.enclosingScrollView,
+              [scroll.horizontalScroller, scroll.verticalScroller].contains(where: { bar in
+                  guard let bar else { return false }
+                  return bar.bounds.contains(bar.convert(point, from: nil))
+              }) else { return false }
+        var hit = contentHit(at: point)
+        while let view = hit {
+            if view === scroll.horizontalScroller || view === scroll.verticalScroller { return true }
+            if view === paper { break }
+            hit = view.superview
+        }
+        return false
+    }
+    private func hoverCursor(for event: NSEvent) -> NSCursor? {
+        var hit = contentHit(at: event.locationInWindow)
+        while let view = hit {
+            if view is ResizeEdge.Handle { return .resizeLeftRight }
+            if view is NSScroller { return .arrow }
+            if let editor = view as? NSTextView, editor.isEditable { return .iBeam }
+            if let paper = view as? PaperView {
+                // PDFKit's tracking areas handle cursor updates within the page itself.
+                return event.type == .cursorUpdate ? nil : paper.readingCursor(for: paper.areaOfInterest(forMouse: event))
+            }
+            hit = view.superview
+        }
+        return nil
+    }
     private func paper(at point: CGPoint) -> PaperView? {
         var hit = contentHit(at: point)
         while let view = hit {
+            if view is NSScroller { return nil }
             if let paper = view as? PaperView { return paper }
             hit = view.superview
         }

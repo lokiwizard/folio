@@ -30,7 +30,8 @@ cp -R Resources/PageTools/Notices/. "$app/Contents/Resources/PageTools/"
 codesign --force --sign "${FOLIO_SIGN_IDENTITY:--}" --identifier app.folio.reader.qpdf "$app/Contents/Helpers/qpdf"
 codesign --force --sign "${FOLIO_SIGN_IDENTITY:--}" --identifier app.folio.reader "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/Folio-arm64.zip"
+# Keep host metadata out of downloads while preserving executable bits and symlinks.
+(cd "$stage" && /usr/bin/zip -q -X -y -r Folio-arm64.zip Folio.app)
 # Publish a complete bundle with fresh directory metadata so Finder refreshes its icon.
 if [[ -e dist/Folio.app ]]; then
     xcrun swift -module-cache-path .build/ModuleCache -e '
