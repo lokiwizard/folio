@@ -197,11 +197,21 @@ async function run() {
     await win.locator('#actionBar').getByRole('button', { name: '问 AI' }).click();
     assert.equal(await win.locator('.composer .chip').count(), 1);
     assert.equal(await count('chat').isVisible(), false);
-    await win.evaluate(async () => {
-      const { S } = await import('./ui.mjs');
-      S.settings.active = 'preview';
-      S.profiles = [{ id: 'preview', provider: 'Fixture', model: 'Offline', base: 'offline' }];
-    });
+    await button('预览').click();
+    const serviceDialog = win.getByRole('dialog');
+    assert.equal(await serviceDialog.getByLabel('厂商').inputValue(), 'OpenAI');
+    await serviceDialog.getByLabel('HTTPS 服务地址').fill('https://folio-test.invalid/v1');
+    await serviceDialog.getByLabel('Model ID').fill('fixture-model');
+    await serviceDialog.getByLabel('API Key').fill('folio-fixture-dummy-key');
+    await button('保存并使用').click();
+    await win.getByText('已保存', { exact: true }).waitFor();
+    const account = serviceDialog.getByLabel('账户');
+    assert.equal(await account.locator('option:checked').textContent(), 'OpenAI · fixture-model');
+    const serviceId = await account.inputValue();
+    const credentials = JSON.parse(await fs.readFile(path.join(profile, 'Folio', 'credentials.json'), 'utf8'));
+    assert.ok(credentials[serviceId]);
+    assert.ok(!JSON.stringify(credentials).includes('folio-fixture-dummy-key'));
+    await button('完成').click();
     await win.locator('#question').fill('这张图是什么？');
     await button('预览').click();
     await win.waitForFunction(() => document.querySelector('dialog img')?.naturalWidth > 0);
@@ -475,61 +485,46 @@ async function run() {
       (await import('./chat.mjs')).showChat();
     });
     console.log('PASS chat tables in history and streaming, inline formatting, literal text and horizontal scroll');
-    if (process.platform === 'win32') {
-      await win.locator('#more').click();
-      await button('Settings…').click();
-      await button('AI services').click();
-      await win.locator('dialog input[type=url]').fill('https://folio-test.invalid/v1');
-      await win.locator('dialog input:not([type])').fill('fixture-model');
-      await win.locator('dialog input[type=password]').fill('folio-fixture-dummy-key');
-      await button('Save and use').click();
-      await win.waitForFunction(() =>
-        document.querySelector('dialog input[type=password]')?.placeholder.includes('saved')
-      );
-      await win.locator('dialog .dialogHead button').click();
-      const ciphertext = await fs.readFile(path.join(profile, 'Folio', 'credentials.json'), 'utf8');
-      assert.ok(!ciphertext.includes('folio-fixture-dummy-key'));
-      await app.evaluate(() => {
-        globalThis.fetch = async (url, options) => {
-          if (url !== 'https://folio-test.invalid/v1/chat/completions')
-            throw Error('Unexpected destination');
-          if (options.headers.Authorization !== 'Bearer folio-fixture-dummy-key')
-            throw Error('Credential mismatch');
-          const body = JSON.parse(options.body);
-          globalThis.__folioTestRequest = body;
-          return new Response(
-            'data: ' +
-              JSON.stringify({ choices: [{ delta: { content: '**Result** $x^2$' } }] }) +
-              '\n\ndata: [DONE]\n\n',
-            { headers: { 'content-type': 'text/event-stream' } }
-          );
-        };
-      });
-      await button('Figures').click();
-      await win.locator('.card').dragTo(win.locator('#ask'));
-      await win.locator('#question').fill('Explain the reference');
-      const files = win.locator('.composer input[type=file]');
-      await files.setInputFiles({
-        name: 'fixture.txt',
-        mimeType: 'text/plain',
-        buffer: Buffer.from('fixture passage'),
-      });
-      await win.waitForFunction(() =>
-        document.querySelector('.composer')?.innerText.includes('fixture.txt')
-      );
-      await button('Preview').click();
-      await win.locator('dialog img').waitFor();
-      await win.locator('dialog .dialogHead button').click();
-      await button('Send').click();
-      await win.waitForSelector('.message math');
-      await readState((s) => assert.match(s.chats[0].turns[0].answer, /Result/));
-      const payload = await app.evaluate(() => globalThis.__folioTestRequest);
-      assert.match(JSON.stringify(payload), /fixture passage/);
-      assert.equal(payload.messages.at(-1).content.filter((p) => p.type === 'image_url').length, 1);
-      console.log(
-        'PASS Windows credential encryption, drag-to-AI, attachment, preview, streaming, math and chat history'
-      );
-    }
+    await app.evaluate(() => {
+      globalThis.fetch = async (url, options) => {
+        if (url !== 'https://folio-test.invalid/v1/chat/completions')
+          throw Error('Unexpected destination');
+        if (options.headers.Authorization !== 'Bearer folio-fixture-dummy-key')
+          throw Error('Credential mismatch');
+        const body = JSON.parse(options.body);
+        globalThis.__folioTestRequest = body;
+        return new Response(
+          'data: ' +
+            JSON.stringify({ choices: [{ delta: { content: '**Result** $x^2$' } }] }) +
+            '\n\ndata: [DONE]\n\n',
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      };
+    });
+    await button('Figures').click();
+    await win.locator('.card').dragTo(win.locator('#ask'));
+    await win.locator('#question').fill('Explain the reference');
+    const files = win.locator('.composer input[type=file]');
+    await files.setInputFiles({
+      name: 'fixture.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('fixture passage'),
+    });
+    await win.waitForFunction(() =>
+      document.querySelector('.composer')?.innerText.includes('fixture.txt')
+    );
+    await button('Preview').click();
+    await win.locator('dialog img').waitFor();
+    await win.locator('dialog .dialogHead button').click();
+    await button('Send').click();
+    await win.waitForSelector('.message math');
+    await readState((s) => assert.match(s.chats[0].turns[0].answer, /Result/));
+    const payload = await app.evaluate(() => globalThis.__folioTestRequest);
+    assert.match(JSON.stringify(payload), /fixture passage/);
+    assert.equal(payload.messages.at(-1).content.filter((p) => p.type === 'image_url').length, 1);
+    console.log(
+      'PASS credential encryption, drag-to-AI, attachment, preview, streaming, math and chat history'
+    );
     // Hold the reply open until the UI has shown each prefix, independently of provider credentials.
     await app.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('folio:chat');
@@ -543,11 +538,6 @@ async function run() {
           finish() { resolve(answer); },
         };
       }));
-    });
-    await win.evaluate(async () => {
-      const { S } = await import('./ui.mjs');
-      S.profiles = [{ id: 'stream-fixture', model: 'stream-fixture' }];
-      S.settings.active = 'stream-fixture';
     });
     await button('Chat').click();
     await button('New chat').click();
@@ -580,11 +570,6 @@ async function run() {
     assert.equal(await count('chat').innerText(), String(populatedChats));
     await app.evaluate(({ BrowserWindow, ipcMain }) => {
       BrowserWindow.getAllWindows()[0].webContents.send('folio:accent', '8068b0ff');
-      ipcMain.removeHandler('folio:profile');
-      ipcMain.handle('folio:profile', (_event, p) => ({
-        profiles: [{ id: 'local-test', provider: p.provider, model: p.model, base: p.base }],
-        settings: { active: 'local-test' },
-      }));
       ipcMain.removeHandler('folio:test');
       ipcMain.handle('folio:test', () => {
         if (globalThis.__folioTestOffline) throw Error('Offline fixture');
