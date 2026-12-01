@@ -177,13 +177,14 @@ export async function editor(card, refresh) {
     copy,
     done
   );
+  const accent = getComputedStyle(d).getPropertyValue('--system-accent').trim() || '#737373';
   const scene = new Canvas(surface, {
     preserveObjectStacking: true,
     selection: false,
     enablePointerEvents: true,
     targetFindTolerance: 5,
-    selectionColor: 'rgba(70,128,225,.08)',
-    selectionBorderColor: '#6096e7',
+    selectionColor: accent + '18',
+    selectionBorderColor: accent,
   });
   let tool = 'select',
     start,
@@ -311,8 +312,8 @@ export async function editor(card, refresh) {
       touchCornerSize: 22,
       transparentCorners: false,
       cornerColor: '#fff',
-      cornerStrokeColor: '#397bd6',
-      borderColor: '#397bd6',
+      cornerStrokeColor: accent,
+      borderColor: accent,
       borderScaleFactor: 1.3,
     });
     if (o instanceof ArrowLine) {

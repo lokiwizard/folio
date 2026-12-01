@@ -2,10 +2,12 @@ import SwiftUI
 import PDFKit
 import WebKit
 import ScreenCaptureKit
+import Vision
 import Darwin
 
 // No credentials or paper text leave the test process.
 private final class ChatFixtureProtocol: URLProtocol {
+    private var completionTimer: Timer?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -18,15 +20,24 @@ private final class ChatFixtureProtocol: URLProtocol {
             let page = url.query == nil ? #"{"data":[{"id":"model-b"}],"has_more":true,"last_id":"model-b"}"# : #"{"data":[{"id":"model-a"}],"has_more":false}"#
             client?.urlProtocol(self, didLoad: Data(page.utf8))
         } else {
-            for payload in [#"{"type":"response.output_text.delta","delta":"逐步"}"#,
-                            #"{"type":"response.output_text.delta","delta":"回答"}"#,
-                            #"{"type":"response.completed"}"#] {
+            for payload in [#"{"type":"response.output_text.delta","delta":"\n"}"#,
+                            #"{"type":"response.output_text.delta","delta":"逐步"}"#,
+                            #"{"type":"response.output_text.delta","delta":"回答"}"#] {
                 client?.urlProtocol(self, didLoad: Data(("data: " + payload + "\n\n").utf8))
             }
+            // Leave the connection open without sending another token to trigger a repaint.
+            completionTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                let end = #"data: {"type":"response.output_text.delta","delta":"。"}"# + "\n\n" +
+                    #"data: {"type":"response.completed"}"# + "\n\n"
+                self.client?.urlProtocol(self, didLoad: Data(end.utf8))
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+            return
         }
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { completionTimer?.invalidate() }
 }
 
 // In-process Core Graphics wheel events have no AppKit window, even when the
@@ -104,6 +115,29 @@ enum Verify {
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         CATransaction.flush()
+    }
+    // SwiftUI draws these controls without native button subviews. Locate the visible label
+    // so the click still exercises hit testing after a language, font or layout change.
+    static func visibleLabel(_ phrase: String, in window: NSWindow) throws -> CGRect {
+        paint(window)
+        guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            throw ReaderError("无法获取窗口图像")
+        }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let image = bitmap.cgImage else { throw ReaderError("无法读取窗口像素") }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let frame = view.convert(view.bounds, to: nil)
+        let labels = request.results ?? []
+        for item in labels {
+            guard let match = item.topCandidates(1).first,
+                  match.string.filter({ !$0.isWhitespace }).localizedCaseInsensitiveContains(phrase.filter { !$0.isWhitespace }) else { continue }
+            let box = item.boundingBox
+            return CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + box.minY * frame.height,
+                          width: box.width * frame.width, height: box.height * frame.height)
+        }
+        throw ReaderError("窗口未显示：" + phrase)
     }
     static func capture(_ window: NSWindow, _ url: URL, chrome: Bool = false) throws {
         paint(window)
@@ -299,7 +333,7 @@ enum Verify {
         }
         guard let input = editor(in: window.contentView!) else { throw ReaderError("未找到问答输入框") }
         try focusForInput(window)
-        window.makeFirstResponder(input)
+        guard window.makeFirstResponder(input), window.firstResponder === input else { throw ReaderError("问答输入框未取得焦点") }
         let board = r.imagePasteboard
         func paste() throws {
             guard NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) else { throw ReaderError("粘贴未送达编辑器") }
@@ -309,11 +343,13 @@ enum Verify {
             while r.importingFiles && Date() < deadline { pause(0.01) }
             try check(!r.importingFiles && r.chatError.isEmpty, "附件在本机读取完成", details: r.chatError)
         }
-        r.question = "before after"; pause(0.06)
+        input.insertText("before after", replacementRange: NSRange(location: 0, length: (input.string as NSString).length))
+        try check(input.string == "before after" && r.question == input.string, "问答输入框已接收用于选区粘贴的文本")
         input.setSelectedRange(NSRange(location: 7, length: 5))
         board.clearContents(); board.setString("粘贴\ntext", forType: .string)
         try paste()
-        try check(r.question == "before 粘贴\ntext", "原生粘贴在选区插入多行文字")
+        try check(r.question == "before 粘贴\ntext", "原生粘贴在选区插入多行文字",
+                  details: "焦点在输入框 \(window.firstResponder === input)，选区 \(input.selectedRange())，编辑器长度 \(input.string.utf16.count)")
         let image = try Data(contentsOf: URL(fileURLWithPath: "docs/examples/ip-adapter/figures/clip-001.png"))
         board.clearContents(); board.setData(image, forType: .png)
         try paste(); try settle()
@@ -355,6 +391,11 @@ enum Verify {
         try check(!MathAnswer.containsMarkup("Cost is $20") && MathAnswer.containsMarkup("Energy $E=mc^2$"), "单个货币符号使用原生文字，完整公式启用数学排版")
         try check(MathAnswer.containsMarkup("\\### 网络输入与输出") && !MathAnswer.containsMarkup("正文里的 ### 符号"),
                   "仅行首的标题标记触发标题排版")
+        let header = "方法 | 指标\n"
+        try check(!MathAnswer.containsMarkup(header + "--- | :") && MathAnswer.containsMarkup(header + ":--- | ---:"),
+                  "有效的分隔行到达后才把纯文本回答交给表格排版")
+        try check(MathAnswer.nativeEmphasis("**方法** | 指标\n---|---") == nil,
+                  "含加粗的表格使用完整的回答排版")
         let page = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/Math/answer.html")
         var height: CGFloat = 0
         let view = NSHostingView(rootView: MathSurface(page: page, text: #"**行内 $x^2$**，**重点**，独立公式 \[\frac{a}{b}\]，代码 `$x$`，未完成 \(y"#,
@@ -383,6 +424,21 @@ enum Verify {
             web.evaluateJavaScript("document.documentElement.style.colorScheme === 'dark' && document.querySelectorAll('math').length === 2 && !!document.querySelector('.display mtable')") { result, _ in updated = result as? Bool == true }
         }
         try check(updated, "同一回答更新时补全公式，深色模式下排版矩阵")
+        let excerpt = #"字面 **p_value** = $x_i$；概率为 \[\frac{1}{2}\]。价格 $20。"#
+        view.rootView = MathSurface(page: page, text: excerpt, dark: false,
+                                    height: Binding(get: { height }, set: { height = $0 }), passageSize: 18)
+        var justified = false
+        let passageDeadline = Date().addingTimeInterval(4)
+        while !justified && Date() < passageDeadline {
+            pause(0.05)
+            web.evaluateJavaScript("""
+                getComputedStyle(answer).textAlign === 'justify' && getComputedStyle(answer).fontSize === '18px' &&
+                answer.querySelectorAll('math').length === 2 && !!answer.querySelector('msub') &&
+                !!answer.querySelector('.display mfrac') && answer.textContent.includes('**p_value**') &&
+                answer.textContent.endsWith('价格 $20。')
+                """) { result, _ in justified = result as? Bool == true }
+        }
+        try check(justified, "高亮卡片保留字面原文，按卡片字号两端对齐并排版行内和独立公式")
     }
     static func run() throws {
         let args = CommandLine.arguments
@@ -411,6 +467,21 @@ enum Verify {
         window.makeKeyAndOrderFront(nil)
         try focusForInput(window)
         try check(window.isKeyWindow, "阅读器测试窗口获得前台输入焦点")
+        if args.last == "--live-interaction" {
+            r.open(paper)
+            try testAITransport()
+            try testTextCursor(r, window)
+            try testChatMarkdown(r, window)
+            try testChatWheel(r, window)
+            return
+        }
+        if args.last == "--text-layout" {
+            r.open(paper)
+            try testChatMarkdown(r, window)
+            try testMath()
+            try testEmbeddedHighlights(r, window, work)
+            return
+        }
         if args.last == "--highlights" {
             try testEmbeddedHighlights(r, window, work)
             if paper.standardizedFileURL != URL(fileURLWithPath: "Tests/Fixtures/embedded-highlights.pdf").standardizedFileURL {
@@ -442,6 +513,7 @@ enum Verify {
         try testChatWheel(r, window)
         try testTimeline(r, window, work)
         try testPreferences(r, window, work)
+        sent.removeAll()
         try testSavedKey(work, reopening: false)
         try testPresetColors(r.prefs.tags, work)
         try capture(window, work.appendingPathComponent("reader.png"))
@@ -488,8 +560,11 @@ enum Verify {
             try check(CGRect(origin: .zero, size: viewSize).contains(result) && !result.intersects(anchor), "工具栏避让视口边缘")
         }
         let tag = r.prefs.tags[1]
-        r.highlight(tag)
-        try check(r.state.excerpts.count == 1 && r.state.excerpts[0].tag == tag.id && r.state.excerpts[0].lines.count >= 1, "高亮关联所选语义标签")
+        let savedDefaultTag = r.prefs.defaultTagID
+        r.prefs.defaultTagID = tag.id
+        try clickSelectionBar(r, window) { _ in 18 }
+        r.prefs.defaultTagID = savedDefaultTag
+        try check(r.state.excerpts.count == 1 && r.state.excerpts[0].tag == tag.id && r.state.excerpts[0].lines.count >= 1, "单击浮条直接使用自选的默认标签高亮")
         try check(firstPage.annotations.contains { $0.type == "Highlight" && PinColor($0.color) == PinColor(Ink.blue.color) }, "疑问标签在正文中显示为蓝色")
         r.setNote(r.state.excerpts[0].id, text: "回顾实验设置")
         // The drawing gestures below need a figure-sized clip. A PDF's first text
@@ -513,6 +588,25 @@ enum Verify {
         first.mouseDragged(with: event(.leftMouseDragged, to))
         first.mouseUp(with: event(.leftMouseUp, to))
         try check(r.region?.page == 0 && r.region!.rect.intersects(rect.rect), "框选坐标转换")
+        guard let region = r.region else { throw ReaderError("没有框选图表") }
+        let figureSession = PaperChat(messages: [ChatLine(role: "assistant", text: "Previous answer")])
+        r.openChat(figureSession)
+        r.question = "What does the figure show?"
+        try clickSelectionBar(r, window) { $0 - 20 }
+        try check(r.conversationID == figureSession.id && r.transcript.count == 1 && r.question == "What does the figure show?" &&
+                  r.composerOpen && r.panel == .chat && !r.regionMode && r.region == nil && r.state.pins.isEmpty,
+                  "框选后单击问 AI 保留已有对话和草稿，无需创建便签")
+        guard r.attachments.count == 1, case let .clip(attached, .region) = r.attachments[0].content,
+              attached == region, let message = try awaitMessages(r).last, message.images?.count == 1,
+              let jpeg = message.images?.first.flatMap(NSBitmapImageRep.init(data:)),
+              let crop = ClipRenderer.image(region, in: r.document!, maxEdge: 2200, scale: 3) else {
+            throw ReaderError("框选图片没有进入对话")
+        }
+        try check(jpeg.pixelsWide == crop.width && jpeg.pixelsHigh == crop.height && message.includesSource == false &&
+                  message.text.contains(pageName(region.page)) && message.fileNames == [r.attachments[0].label] && message.selection == nil,
+                  "框选问答只附裁切区域及页码")
+        r.resetChat(); r.composerOpen = false
+        r.setRegionMode(true); r.region = region
         r.pin()
         try check(r.state.pins.count == 1 && preview(r.pinPreviews, r.state.pins[0]) != nil, "固定图片便签与预览")
         let note = work.appendingPathComponent("notes.md")
@@ -558,6 +652,8 @@ enum Verify {
         try check(exported.contains("### 未分类") && exported.contains("Standalone note"), "独立笔记可导出")
         r.setAppearance(.light); r.setGlassStrength(0)
         let oldPanel = r.panel, wasOpen = r.composerOpen
+        r.showLeft = false; pause(0.1); paint(window)
+        let closedViewport = first.convert(first.bounds, to: nil)
         r.showLeft = true; r.panel = .notes; r.composerOpen = true
         let demoProfile = Profile(.openAI)
         r.prefs.profiles = [demoProfile]; r.prefs.active = demoProfile.id
@@ -566,8 +662,10 @@ enum Verify {
         r.sending = true; r.partialAnswer = ""
         pause(0.2); paint(window)
         try capture(window, work.appendingPathComponent("reading-sidebars.png"), chrome: true)
-        try check(window.titleVisibility == .hidden && r.pdf!.convert(r.pdf!.bounds, to: nil).minX >= 230,
-                  "展开导航后加宽左栏，论文标题由正文栏承载")
+        let openViewport = first.convert(first.bounds, to: nil)
+        try check(window.titleVisibility == .visible && window.title == r.title && openViewport.minX >= 230 &&
+                  abs(openViewport.maxY - closedViewport.maxY) < 1 && abs(openViewport.minY - closedViewport.minY) < 1,
+                  "展开导航时论文名留在窗口标题栏，正文上下边缘保持原位")
         r.stopAnswer(); r.question = ""; r.prefs.profiles = []; r.prefs.active = nil
         r.showLeft = false; r.panel = oldPanel; r.composerOpen = wasOpen
         pause(0.12); try capture(window, work.appendingPathComponent("light-zh.png"))
@@ -672,7 +770,14 @@ enum Verify {
         r.deleteExchange(next.id)
         try check(r.transcript.isEmpty && r.chat.isEmpty, "最后一条未回答的问题也可删除")
         r.resetChat()
-        r.go(2); r.setZoom(.fixed, value: 1.2); r.addBookmark()
+        r.showLeft = true; r.nav = .marks
+        r.setZoom(.fixed, value: 1.2); pause(0.12)
+        r.go(2); pause(0.2)
+        let bookmarkTitle = bilingual("添加当前页书签", "Bookmark current page")
+        let bookmarkFrame = try visibleLabel(bookmarkTitle, in: window)
+        click(window, at: CGPoint(x: bookmarkFrame.midX, y: bookmarkFrame.midY))
+        try check(r.pageIndex == 2 && r.state.bookmarks.count == 1 && r.state.bookmarks[0].page == r.pageIndex,
+                  "点击书签空态按钮保存页码栏中的当前页", details: "页码栏 \(r.pageIndex)，书签 \(r.state.bookmarks.map(\.page))")
         r.state.bookmarks[0].name = "实验"
         r.state.pins[0].collapsed = true
         r.panel = .notes; r.showLeft = false
@@ -709,7 +814,7 @@ enum Verify {
         try check(SemanticTag(name: "自定义", ink: .sage).displayName == "自定义" && r.state.excerpts[0].note == "回顾实验设置", "保留用户输入的语言")
         let readBack = try r.store.read("library.json", fallback: Preferences())
         try check(readBack.language == .english && readBack.tags[0].id == r.prefs.tags[0].id, "语言偏好持久化且标签标识稳定")
-        try testChatHeadings(r, window)
+        try testChatMarkdown(r, window)
         _ = r.close()
         try capture(window, work.appendingPathComponent("library.png"))
         try testEmbeddedHighlights(r, window, work)
@@ -866,6 +971,7 @@ enum Verify {
         try check(r.paperPrompts == PaperPrompt.defaults, "从空列表恢复五个双语初始提示词")
     }
     static func testSelectionPrompts(_ r: Reader, _ window: NSWindow) throws {
+        try focusForInput(window)
         let conversation = r.conversationID
         let selection = r.citation?.id
         let count = r.chat.count
@@ -895,7 +1001,8 @@ enum Verify {
             try check(r.question == L(prompt) && !r.sending && r.chat.count == count && r.citation?.id == selection && r.conversationID == conversation,
                       "点击 " + L(label) + " 在当前选区对话中填入可编辑问题")
         }
-        guard let editor = window.firstResponder as? NSTextView else { throw ReaderError("快捷提问后输入框未获得焦点") }
+        try focusForInput(window)
+        guard let editor = window.firstResponder as? ChatQuestionField.Editor else { throw ReaderError("快捷提问后输入框未获得焦点") }
         // A Mac text field may select the full prompt on focus. Dragging an existing
         // selection moves its text; this gesture starts from an insertion point.
         editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
@@ -918,41 +1025,103 @@ enum Verify {
         if editor.selectedRange().length == 0 { print("提问框文字选择", editor.selectedRange(), start, end, beforeTextDrag, afterTextDrag) }
         try check(editor.selectedRange().length > 0 && abs(afterTextDrag.minX - beforeTextDrag.minX) < 1 && abs(afterTextDrag.minY - beforeTextDrag.minY) < 1, "在浮窗输入框中拖动选择文字")
     }
-    static func testChatHeadings(_ r: Reader, _ window: NSWindow) throws {
+    static func testChatMarkdown(_ r: Reader, _ window: NSWindow) throws {
         r.resetChat(); r.panel = .chat; r.showRight = true
         func answerView(in view: NSView) -> WKWebView? {
             if let web = view as? WKWebView { return web }
             return view.subviews.lazy.compactMap { answerView(in: $0) }.first
         }
-        func checkHeading(_ condition: String, _ label: String) throws {
+        @discardableResult func checkAnswer(_ condition: String, _ label: String, minHeight: CGFloat = 10) throws -> WKWebView {
             let deadline = Date().addingTimeInterval(8)
-            var matched = false
-            while !matched && Date() < deadline {
-                pause(0.05); paint(window)
+            var matched: WKWebView?
+            while matched == nil && Date() < deadline {
+                pause(0.05)
                 if let transcript = (window as? ReaderWindow)?.transcriptMarker?.enclosingScrollView,
-                   let web = answerView(in: transcript), web.bounds.height > 10 {
+                   let web = answerView(in: transcript), web.bounds.height > minHeight, !web.visibleRect.isEmpty,
+                   !web.isHiddenOrHasHiddenAncestor {
                     web.evaluateJavaScript(condition) { value, _ in
-                        if value as? Bool == true { matched = true }
+                        if value as? Bool == true { matched = web }
                     }
                 }
             }
-            try check(matched, label)
+            try check(matched != nil, label)
+            guard let matched else { throw ReaderError(label) }
+            return matched
         }
 
+        let oldTurns = (1...16).flatMap { index in
+            [ChatLine(role: "user", text: "问题 \(index)"), ChatLine(role: "assistant", text: "已有回答。")]
+        }
+        r.openChat(PaperChat(messages: oldTurns))
+        r.question = "继续"
         r.sending = true
+        r.partialAnswer = "**生成"
+        let live = try checkAnswer("answer.textContent.includes('生成')", "首个未闭合的 Markdown 片段在生成中可见")
+        r.partialAnswer += "中**"
+        let completedSpan = try checkAnswer("answer.querySelector('strong')?.textContent === '生成中'", "加粗闭合后无需滚动即可继续阅读")
+        try check(live === completedSpan, "流式格式切换原位更新回答")
+        let crop = WKSnapshotConfiguration()
+        crop.rect = live.bounds.intersection(CGRect(x: 0, y: 0, width: 100, height: 28))
+        guard let glyphs = awaitImage({
+            let image = try? await live.takeSnapshot(configuration: crop)
+            return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }) else { throw ReaderError("无法读取生成中的回答画面") }
+        let bitmap = NSBitmapImageRep(cgImage: glyphs)
+        let background = bitmap.colorAt(x: bitmap.pixelsWide - 1, y: bitmap.pixelsHigh / 2)
+        let painted = (0..<bitmap.pixelsHigh).contains { y in
+            stride(from: 0, to: bitmap.pixelsWide / 2, by: 2).contains { x in bitmap.colorAt(x: x, y: y) != background }
+        }
+        try check(painted && r.sending, "回答尚未结束时，静止窗口中已经绘出首段文字")
+        // An occluded WebKit surface can postpone resize callbacks until the next scroll.
+        // Silence those callbacks on reload and require the visible native frame to grow anyway.
+        live.configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.ResizeObserver = class { observe() {} }; window.silentResizeObserver = true;",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        live.reload()
+        try checkAnswer("window.silentResizeObserver && answer.textContent === '生成中'", "重建回答视图后渲染已有文字")
+        let initialHeight = live.bounds.height
+        r.partialAnswer += String(repeating: "\n推导 $x^2$。", count: 18) + "\n继续生成"
+        try checkAnswer("answer.textContent.endsWith('继续生成') && !!answer.querySelector('math')",
+                        "缺少尺寸通知时，流式正文仍随内容增高并可见", minHeight: initialHeight + 150)
         r.partialAnswer = "### 网络"
-        try checkHeading("answer.querySelector('h3')?.textContent === '网络'", "流式标题在正文到达前即可排版")
+        try checkAnswer("answer.querySelector('h3')?.textContent === '网络'", "流式标题在正文到达前即可排版")
         r.partialAnswer += "输入与输出\n输入 $x$，输出 **预测值**。"
-        try checkHeading("answer.querySelector('h3')?.textContent === '网络输入与输出' && !!answer.querySelector('math') && answer.querySelector('strong')?.textContent === '预测值'",
+        try checkAnswer("answer.querySelector('h3')?.textContent === '网络输入与输出' && !!answer.querySelector('math') && answer.querySelector('strong')?.textContent === '预测值'",
                          "补全三级标题时保留公式、加粗和标题后的正文")
+
+        let header = "| 方法 | 指标 | 备注 |\n| :--- | :---: | ---: |"
+        r.partialAnswer = header
+        try checkAnswer("answer.querySelectorAll('th[scope=col]').length === 3 && answer.querySelector('tbody').rows.length === 0",
+                        "流式回复只有表头时即可显示表格")
+        r.partialAnswer += "\n" + #"| **模型 A** | $P(A|B)$ | a\|b |"#
+        try checkAnswer("""
+            answer.querySelector('td strong')?.textContent === '模型 A' && !!answer.querySelector('td math') &&
+            answer.querySelector('tbody tr').cells.length === 3 && answer.querySelector('tbody tr').cells[2].textContent === 'a|b' &&
+            [...answer.querySelectorAll('th')].map(th => getComputedStyle(th).textAlign).join() === 'left,center,right'
+            """, "新增行保留单元格里的公式、粗体、竖线和列对齐")
 
         let stored = "\\### **网络输入与输出**" + "\n```md\n### 原样显示\n```\n正文里的 ### 也保留"
         let session = PaperChat(messages: [ChatLine(role: "user", text: "结构"), ChatLine(role: "assistant", text: stored)])
         r.openChat(try JSONDecoder().decode(PaperChat.self, from: JSONEncoder().encode(session)))
-        try checkHeading("""
+        try checkAnswer("""
             answer.querySelectorAll('h3').length === 1 && answer.querySelector('h3 > strong')?.textContent === '网络输入与输出'
                 && answer.querySelector('code')?.textContent.includes('### 原样显示') && answer.textContent.endsWith('正文里的 ### 也保留')
             """, "重开历史时兼容转义标题，代码和行内井号保持原文")
+
+        let wide = (1...12).map { "指标\($0)" }.joined(separator: " | ") + "\n" +
+            Array(repeating: "---", count: 12).joined(separator: " | ") + "\nA | B"
+        let history = PaperChat(messages: [ChatLine(role: "assistant", text: "对比如下\n\n" + wide + "\n\n以上为结果。")])
+        r.openChat(try JSONDecoder().decode(PaperChat.self, from: JSONEncoder().encode(history)))
+        try checkAnswer("""
+            (() => {
+                const box = answer.querySelector('.answer-table');
+                if (!box || box.querySelectorAll('th').length !== 12) return false;
+                box.scrollLeft = 40;
+                return box.scrollLeft > 0 && box.querySelector('tbody tr').cells.length === 12 &&
+                    getComputedStyle(box).overflowX === 'auto' && answer.scrollWidth <= answer.clientWidth + 1 &&
+                    answer.textContent.startsWith('对比如下') && answer.textContent.endsWith('以上为结果。');
+            })()
+            """, "重开纯表格历史回答，窄边栏可单独横向滚动宽表格并保留上下文")
     }
     static func testChatWheel(_ r: Reader, _ window: NSWindow) throws {
         let previous = r.panel
@@ -1077,8 +1246,18 @@ enum Verify {
                 try check(abs(bar.midX - seam) <= 1 && root.hitTest(root.superview!.convert(pdfEdge, from: nil)) !== grip,
                           "分隔线对准侧栏边界，并避开 PDF 滚动条")
                 let tabIndex = Panel.allCases.firstIndex(of: tab)!
-                click(window, at: CGPoint(x: seam + width * (CGFloat(tabIndex) + 0.5) / 3, y: bar.maxY - 24))
+                let point = CGPoint(x: seam + width * (CGFloat(tabIndex) + 0.5) / 3, y: bar.maxY - 24)
+                guard let segments = root.hitTest(root.superview!.convert(point, from: nil)) as? NSSegmentedControl else {
+                    throw ReaderError("分段按钮没有覆盖侧栏顶部的点击位置")
+                }
+                click(window, at: point)
                 try check(r.panel == tab, "鼠标切换右栏至" + tab.rawValue)
+                if tab == .chat {
+                    for (index, title) in [L("便签"), bilingual("批注", "Marks")].enumerated() {
+                        let label = segments.label(forSegment: index)?.components(separatedBy: .whitespacesAndNewlines).joined()
+                        try check(label == title + "1", "未选中的" + title + "分段仍显示非零数量")
+                    }
+                }
                 for offset: CGFloat in [-5, 5] {
                     let p = CGPoint(x: seam + offset, y: offset < 0 ? bar.midY : bar.maxY - 25)
                     let hit = root.hitTest(root.superview!.convert(p, from: nil))
@@ -1146,8 +1325,8 @@ enum Verify {
     }
     static func testTextCursor(_ r: Reader, _ window: NSWindow) throws {
         guard let paper = r.pdf, let page = r.document?.page(at: 0) else { throw ReaderError("缺少光标测试页") }
-        let oldZoom = r.state.zoom
-        defer { r.setRegionMode(false); r.setZoom(oldZoom) }
+        let oldZoom = r.state.zoom, oldScale = r.state.scale
+        defer { r.setRegionMode(false); r.setZoom(oldZoom, value: oldScale) }
         r.setZoom(.width); r.go(0); pause(0.25); paint(window)
         let box = page.bounds(for: .cropBox)
         func event(_ type: NSEvent.EventType, _ pagePoint: CGPoint) -> NSEvent {
@@ -1192,8 +1371,56 @@ enum Verify {
         r.setRegionMode(false)
         window.sendEvent(event(.mouseMoved, first))
         try check(NSCursor.current == .iBeam, "退出框选后可再次用工字形指针选字")
-        paper.setCursorFor([.pageArea, .annotationArea, .textFieldArea])
-        try check(NSCursor.current == .iBeam, "PDF 表单的文本输入区使用工字形指针")
+        try check(paper.readingCursor(for: [.pageArea, .annotationArea, .textFieldArea]) == .iBeam, "PDF 表单的文本输入区使用工字形指针")
+
+        guard let scroll = paper.documentView?.enclosingScrollView else { throw ReaderError("未找到 PDF 滚动区域") }
+        let style = scroll.scrollerStyle
+        defer { scroll.scrollerStyle = style }
+        scroll.scrollerStyle = .legacy
+        r.setZoom(.fixed, value: paper.scaleFactor * 2)
+        pause(0.15); paint(window)
+        guard let bar = scroll.horizontalScroller, bar.knobProportion < 1,
+              !bar.rect(for: .knob).isEmpty else { throw ReaderError("放大后未出现水平滚动条") }
+        let knob = bar.rect(for: .knob)
+        let point = bar.convert(CGPoint(x: knob.midX, y: knob.midY), to: nil)
+        // AppKit refreshes cursor rectangles at the hardware pointer between posted events.
+        guard let savedPointer = CGEvent(source: nil)?.location, let mainScreen = NSScreen.screens.first else {
+            throw ReaderError("未能读取桌面指针位置")
+        }
+        defer { CGWarpMouseCursorPosition(savedPointer) }
+        func placePointer(_ p: CGPoint) throws {
+            let screen = window.convertPoint(toScreen: p)
+            guard CGWarpMouseCursorPosition(CGPoint(x: screen.x, y: mainScreen.frame.maxY - screen.y)) == .success else {
+                throw ReaderError("未能将指针移至水平滚动条")
+            }
+        }
+        try placePointer(point)
+        let move = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        let update = NSEvent.enterExitEvent(with: .cursorUpdate, location: point, modifierFlags: [], timestamp: move.timestamp,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        for regionMode in [false, true] {
+            r.setRegionMode(regionMode)
+            for event in [move, update] {
+                NSCursor.iBeam.set()
+                window.sendEvent(event)
+                try check(NSCursor.current == .arrow, "PDF 水平滚动条在移动和光标更新时保持箭头（框选：\(regionMode)）")
+            }
+            paper.setCursorFor(.textArea)
+            try check(NSCursor.current == .arrow, "PDFKit 刷新下方文字光标时，滚动条仍保持箭头")
+        }
+        let before = scroll.contentView.bounds.minX
+        let end = CGPoint(x: point.x + (bar.doubleValue < 0.5 ? 40 : -40), y: point.y)
+        try placePointer(end)
+        for (type, p) in [(NSEvent.EventType.leftMouseDown, point), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+            let event = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            NSApp.postEvent(event, atStart: false)
+        }
+        pause(0.2); paint(window)
+        try check(abs(scroll.contentView.bounds.minX - before) > 1 && r.region == nil && NSCursor.current == .arrow,
+                  "框选模式也可用箭头拖动 PDF 水平滚动条",
+                  details: "x=\(before)→\(scroll.contentView.bounds.minX), arrow=\(NSCursor.current == .arrow), region=\(String(describing: r.region))")
     }
     static func testMemoLayout(_ r: Reader, _ window: NSWindow, resize: (CGFloat) throws -> Void) throws {
         let original = r.state, panel = r.panel, storedSize = r.prefs.memoFontSize
@@ -1358,6 +1585,7 @@ enum Verify {
         try check(r.memoFontSize == originalSize, "设置控件可缩小备注字号")
         click(sheet, at: CGPoint(x: 80, y: size.height - 130))
         try check(r.settingsTab == .tags, "点击设置侧栏可从外观切换到语义高亮")
+        try capture(sheet, work.appendingPathComponent("semantic-tags.png"))
         let originalTag = r.prefs.tags[0]
         click(sheet, at: CGPoint(x: 305, y: size.height - 116))
         guard let field = sheet.firstResponder as? NSTextView, field.isFieldEditor else { throw ReaderError("未能编辑语义标签") }
@@ -1366,7 +1594,19 @@ enum Verify {
         try check(r.settingsTab == .ai, "点击设置中的 AI 服务可打开模型与密钥表单")
         try check(r.prefs.tags[0].name == "方法细节", "离开设置标签页时保存名称编辑")
         r.updateTag(originalTag)
+        func testConnection() throws {
+            let frame = try visibleLabel(L("测试连接"), in: sheet)
+            click(sheet, at: CGPoint(x: frame.midX, y: frame.midY))
+        }
+        try testConnection()
+        _ = try visibleLabel("请输入该服务地址", in: sheet)
+        let service = try r.saveService(Profile(.openAI), key: "offline-ui-fixture")
+        defer { try? r.deleteService(service.id) }
+        try testConnection()
+        _ = try visibleLabel("模型已返回文本", in: sheet)
+        print("PASS 测试连接缺少密钥时提示错误，收到回复后显示成功")
         r.switchLanguage(.english); r.setAppearance(.dark); pause(0.25)
+        _ = try visibleLabel(L("连接成功，模型已返回文本。"), in: sheet)
         try capture(sheet, work.appendingPathComponent("settings-en-dark.png"))
         click(sheet, at: CGPoint(x: size.width - 53, y: size.height - 37))
         pause(0.25)
@@ -1602,6 +1842,7 @@ enum Verify {
             let other = NSPanel(contentRect: NSRect(x: 50, y: 50, width: 100, height: 50), styleMask: .titled, backing: .buffered, defer: false)
             defer { other.orderOut(nil) }
             other.makeKeyAndOrderFront(nil)
+            try focusForInput(other)
             try check(NSApp.keyWindow === other && !sheet.isKeyWindow, "另一窗口获得焦点后再开始便签拖动")
             try mouse(CGPoint(x: 0.08, y: 0.10), CGPoint(x: 0.32, y: 0.32))
             try check(sheet.isKeyWindow && pin().drawing?.count == countBefore + 1 && pin().drawing?.last?.tool == .rectangle,
@@ -1925,8 +2166,18 @@ enum Verify {
         window.makeKeyAndOrderFront(nil)
         let root = window.contentView!
         func send(_ type: NSEvent.EventType, _ point: CGPoint) { NSApp.postEvent(mouse(type, point), atStart: false); pause(0.025) }
-        func chooseCardItem(_ title: String, on marker: CardMarkerView) {
+        func chooseCardItem(_ title: String, on marker: CardMarkerView) throws {
+            try focusForInput(window)
             let menuPoint = CGPoint(x: marker.cardFrame.maxX - 55, y: marker.cardFrame.maxY - 16)
+            guard let previous = CGEvent(source: nil)?.location, let screen = NSScreen.screens.first else {
+                throw ReaderError("无法定位卡片菜单指针")
+            }
+            let target = window.convertPoint(toScreen: menuPoint)
+            // AppKit tracking areas also consult the system pointer before showing a hover-only menu.
+            guard CGWarpMouseCursorPosition(CGPoint(x: target.x, y: screen.frame.maxY - target.y)) == .success else {
+                throw ReaderError("未能将指针移至卡片菜单")
+            }
+            defer { CGWarpMouseCursorPosition(previous) }
             let menuWatch = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
                 guard let menu = note.object as? NSMenu, let item = menu.item(withTitle: title) else { return }
                 RunLoop.main.perform(inModes: [.eventTracking, .default]) {
@@ -1934,13 +2185,15 @@ enum Verify {
                     menu.performActionForItem(at: menu.index(of: item))
                 }
             }
+            send(.mouseMoved, menuPoint)
+            paint(window)
             send(.leftMouseDown, menuPoint)
             send(.leftMouseUp, menuPoint)
             pause(0.35)
             NotificationCenter.default.removeObserver(menuWatch)
         }
         func openCardMenu(_ title: String, on marker: CardMarkerView) throws -> NSWindow {
-            chooseCardItem(title, on: marker)
+            try chooseCardItem(title, on: marker)
             guard let sheet = window.attachedSheet else { throw ReaderError("未打开" + title) }
             return sheet
         }
@@ -1960,6 +2213,19 @@ enum Verify {
             let original = ids()
             guard let first = findMarker(root, original[0]), let second = findMarker(root, original[1]),
                   let drag = first.drag, first.enclosingScrollView != nil else { throw ReaderError("未找到卡片或其滚动区域") }
+            if list == .pins {
+                let source = r.state.pins[0].source.page
+                r.go(source == 0 ? 1 : 0)
+                pause(0.12)
+                try check(r.pageIndex != source, "验证便签页码前已离开图表页")
+            }
+            click(window, at: CGPoint(x: first.cardFrame.minX + 32, y: first.cardFrame.minY + 18))
+            if list == .notes {
+                try check(r.focusedHighlight?.id == original[0], "点击批注左下页码定位原文并选中对应高亮")
+                r.focusHighlight(nil)
+            } else {
+                try check(r.pageIndex == r.state.pins[0].source.page, "点击便签左下页码定位图表所在页")
+            }
             if list == .pins {
                 guard let thumbnail = (window as? ReaderWindow)?.thumbnailSurfaces.allObjects.first(where: { !$0.visibleRect.isEmpty }),
                       let pdf = r.pdf else { throw ReaderError("未找到侧栏便签缩略图") }
@@ -2046,10 +2312,10 @@ enum Verify {
                     return bitmap.pixelsWide == expected.width && bitmap.pixelsHigh == expected.height
                 }
                 r.region = nil
-                chooseCardItem(L("复制图片"), on: victim)
+                try chooseCardItem(L("复制图片"), on: victim)
                 try check(copiedImageMatches(), "通过便签卡片菜单复制图像到独立剪贴板")
                 clipboard.clearContents()
-                let sheet = try openCardMenu(L("放大便签"), on: victim)
+                let sheet = try openCardMenu(bilingual("查看与标注图片…", "View and Mark Up Image…"), on: victim)
                 let size = sheet.contentView!.bounds.size
                 clickSheet(sheet, CGPoint(x: size.width - 125, y: size.height - 31))
                 try check(copiedImageMatches(), "大图复制按钮导出 PDF 原始选区的 PNG 和 TIFF")
@@ -2315,12 +2581,12 @@ enum Verify {
         }
         let preview = longCard.cardFrame
         try check((18...30).contains(preview.height - shortCard.cardFrame.height), "只有超过五行的批注才显示展开入口")
-        let showMore = CGPoint(x: preview.minX + 42, y: preview.minY + 56)
-        send(.leftMouseDown, showMore); send(.leftMouseUp, showMore); pause(0.15)
+        let showMore = try visibleLabel(bilingual("展开全文", "Show full text"), in: window)
+        click(window, at: CGPoint(x: showMore.midX, y: showMore.midY))
         let full = longCard.cardFrame
         try check(full.height > preview.height + 120, "点击展开全文后可阅读全部十二行")
-        let showLess = CGPoint(x: full.minX + 42, y: full.maxY - 46)
-        send(.leftMouseDown, showLess); send(.leftMouseUp, showLess); pause(0.15)
+        let showLess = try visibleLabel(bilingual("收起全文", "Show less"), in: window)
+        click(window, at: CGPoint(x: showLess.midX, y: showLess.midY))
         try check(abs(longCard.cardFrame.height - preview.height) < 1 && r.state.excerpts.first?.text == long.text,
                   "从正文顶部收起批注并保留完整原文")
     }
@@ -2349,13 +2615,15 @@ enum Verify {
         let p = paper.convert(CGPoint(x: line.rect.midX, y: line.rect.midY), from: page)
         click(window, at: paper.convert(p, to: nil))
     }
-    static func clickRemove(_ r: Reader, _ window: NSWindow) throws {
-        guard let paper = r.pdf, let anchor = r.selectionFrame, r.focusedHighlight != nil else {
-            throw ReaderError("单击高亮后没有显示操作栏")
+    static func clickSelectionBar(_ r: Reader, _ window: NSWindow, xPosition: (CGFloat) -> CGFloat = { $0 / 2 }) throws {
+        paint(window)
+        guard let paper = r.pdf, let anchor = r.selectionFrame else {
+            throw ReaderError("没有显示选区操作栏")
         }
         let size = NSHostingView(rootView: SelectionBar(r: r)).fittingSize
         let center = SelectionLayout.center(anchor: anchor, viewport: paper.bounds.size, bar: size)
-        let point = CGPoint(x: paper.bounds.minX + center.x, y: paper.isFlipped ? paper.bounds.minY + center.y : paper.bounds.maxY - center.y)
+        let point = CGPoint(x: paper.bounds.minX + center.x - size.width / 2 + xPosition(size.width),
+                            y: paper.isFlipped ? paper.bounds.minY + center.y : paper.bounds.maxY - center.y)
         click(window, at: paper.convert(point, to: nil))
     }
     static func testSourceHighlight(_ r: Reader, _ window: NSWindow, _ file: URL) throws {
@@ -2369,7 +2637,7 @@ enum Verify {
         let otherMarks = Set(PDFHighlightID.annotations(on: page, index: 0).map { $0.0 }).subtracting([source])
         try clickLine(line, r, window)
         try check(r.focusedHighlight?.line == line, "真实论文：从原文点击既有高亮")
-        try clickRemove(r, window)
+        try clickSelectionBar(r, window)
         r.open(file); r.panel = .notes
         let deadline = Date().addingTimeInterval(8)
         while !r.highlightsLoaded && Date() < deadline { pause(0.05) }
@@ -2392,7 +2660,7 @@ enum Verify {
         }
         try clickLine(lastLine, r, window)
         try check(r.focusedHighlight?.line == lastLine && r.state.excerpts.count == 1, "首次打开后直接点击内嵌高亮的第二行，无需先打开批注栏")
-        try clickRemove(r, window)
+        try clickSelectionBar(r, window)
         try check(r.panel == .notes && r.showRight && r.state.excerpts.allSatisfy { $0.sourceHighlight != source } &&
                   !page.annotations.contains(mark) && r.focusedHighlight == nil, "点击取消高亮同步移除整条内嵌高亮和批注卡片")
         r.undoCardDeletion()
@@ -2417,6 +2685,33 @@ enum Verify {
                   let pixels = image.dataProvider?.data else { throw ReaderError("无法绘制批注缩略图") }
             return pixels as Data
         }
+        try check(reflowPassage("English \r\nwords\n\n中文\n段落 **literal** $x_i$") == "English words\n\n中文段落 **literal** $x_i$",
+                  "纯文本合并英文和中文软换行，保留段落、公式原文和标点")
+        r.state.excerpts[r.state.excerpts.firstIndex { $0.id == first.id }!].plainTextLayout = true
+        pause(0.18); paint(window)
+        func selectablePassage(_ view: NSView) -> NSTextView? {
+            if view.identifier == AnnotationPassage.selectionID { return view as? NSTextView }
+            return view.subviews.lazy.compactMap(selectablePassage).first
+        }
+        guard let label = selectablePassage(window.contentView!) else { throw ReaderError("批注没有显示可选中的纯文本") }
+        let style = label.attributedString().attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        try check(label.string == "Alpha result Beta result" && label.isSelectable && !label.isEditable && style?.alignment == .justified,
+                  "两栏 PDF 批注以可选中的纯文字两端对齐，排除相邻栏内容")
+        try focusForInput(window)
+        let glyph = label.firstRect(forCharacterRange: NSRange(location: 1, length: 1), actualRange: nil)
+        let word = window.convertPoint(fromScreen: CGPoint(x: glyph.midX, y: glyph.midY))
+        for (type, count) in [(NSEvent.EventType.leftMouseDown, 1), (.leftMouseUp, 1), (.leftMouseDown, 2), (.leftMouseUp, 2)] {
+            let event = NSEvent.mouseEvent(with: type, location: word, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
+            NSApp.postEvent(event, atStart: false)
+        }
+        pause(0.12)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let wrote = label.writeSelection(to: board, types: label.writablePasteboardTypes)
+        let copied = board.string(forType: .string)
+        try check(wrote && copied == "Alpha", "双击批注正文可选词并复制为纯文本", details: "selection=\(label.selectedRange()), wrote=\(wrote), copied=\(String(describing: copied))")
+        window.makeFirstResponder(nil)
         let originalThumb = try thumbnailPixels()
         try check(first.text == "Alpha result\nBeta result" && first.lines.count == 2, "双栏 PDF 的跨行高亮合为一条摘录")
         try check(first.note == "Check against Table 2." && first.matches("beta") && first.matches("Table 2"), "原批注和摘录可搜索")
@@ -2437,6 +2732,7 @@ enum Verify {
                   "改标签后正文按行换色，备注可编辑")
         let reopened = try openNotes()
         let updated = reopened.first { $0.id == first.id }
+        try check(updated?.plainTextLayout == true && updated?.text == first.text, "重开后保留纯文字排版和原始摘录")
         try check(reopened.count == 2 && updated?.tag == added.id && updated?.matches("comparison") == true && updated?.note == "Review this comparison",
                   "重开后保留标签、卡片名和备注，不重复导入")
         let md = work.appendingPathComponent("embedded.md")
@@ -2466,7 +2762,7 @@ enum Verify {
         r.pdf?.clearSelection()
         try clickLine(line, r, window)
         try check(r.focusedHighlight?.id == addedMark.id, "单击 Folio 新建的高亮命中原批注")
-        try clickRemove(r, window)
+        try clickSelectionBar(r, window)
         let remaining = try openNotes()
         try check(remaining.map(\.id) == [second.id] && foregroundMarks().isEmpty, "正文取消本地高亮后重开仍然生效，保留其他批注")
         _ = r.close()
@@ -2763,6 +3059,19 @@ enum Verify {
         let movedThumb = awaitImage { await locked.pageThumbnails?.image(for: PageThumbnailRequest(page: 0, rotation: 0, marksRevision: 0), excerpts: [], tags: []) }
         try check(movedThumb != nil, "PDF 移动后仍可首次打开导航缩略图")
         _ = locked.close()
+        let restricted = work.appendingPathComponent("copy-restricted.pdf")
+        try check(doc.write(to: restricted, withOptions: [.userPasswordOption: "reader", .ownerPasswordOption: "owner", .accessPermissionsOption: 0]),
+                  "生成限制复制的图表样本")
+        locked.open(restricted); locked.unlock("reader")
+        locked.setRegionMode(true); locked.region = source
+        locked.askSelection()
+        try check(locked.document?.allowsCopying == false && locked.attachments.isEmpty && locked.region == source,
+                  "限制复制的 PDF 保留框选且无法附图问 AI")
+        locked.attachments = [ChatAttachment(region: source)]
+        locked.wholePaper = false
+        let restrictedMessage = try? awaitMessages(locked)
+        try check(restrictedMessage == nil, "发送前再次检查图片复制权限")
+        _ = locked.close()
     }
     static func testSwitchDuringRequest(_ paper: URL, work: URL) throws {
         var reply: CheckedContinuation<String, Never>?
@@ -2803,7 +3112,8 @@ enum Verify {
                 try check(models == ["model-a", "model-b"], "留空模型 ID 可从服务获取多页模型列表")
                 var updates: [String] = []
                 let text = try await AIClient.stream(Profile(.openAI), [ChatLine(role: "user", text: "Hi")], key: "fixture", configuration: config) { updates.append($0) }
-                try check(updates.first == "逐步" && text == "逐步回答", "SSE 首段单独显示，完成后拼合完整答案")
+                try check(updates.first == "\n逐步" && updates.contains("\n逐步回答") && text == "\n逐步回答。",
+                          "首段空白保留等待提示，后续突发文字在服务暂停期间可见，最终答案完整")
                 for (provider, event) in [(Provider.anthropic, #"{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}"#),
                                           (.google, #"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#),
                                           (.custom, #"{"choices":[{"delta":{"content":"ok"}}]}"#)] {

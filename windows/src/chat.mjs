@@ -21,13 +21,14 @@ import {
 import { current, loadTask, renderCrop, requireCopy } from './reader.mjs';
 import { rawPin } from './editor.mjs';
 import { renderMath } from '../assets/math/render.mjs';
-export const chatHooks = { tab: () => {}, settings: () => {}, models: () => {} };
+export const chatHooks = { tab: () => {}, changed: () => {}, settings: () => {}, models: () => {} };
 const limits = { file: 64 * 1024 ** 2, message: 12 * 1024 ** 2 };
 let draft = '',
   attachments = [],
   includePage = false,
   whole = true,
   token = null,
+  answerFrame = 0,
   loading = false,
   floating = true,
   position = null;
@@ -51,6 +52,8 @@ export function resetChat() {
   document.querySelector('#canvasArea .composer')?.remove();
   $('ask').hidden = false;
   if (token) folio.stop(token);
+  cancelAnimationFrame(answerFrame);
+  answerFrame = 0;
   token = null;
   loading = false;
   attachments = [];
@@ -67,6 +70,7 @@ function title(c) {
   return c.turns[0]?.question?.slice(0, 42) || T('新对话', 'New chat');
 }
 function label(c) {
+  if (c.kind === 'region') return T('框选图像', 'Selected region') + ' · ' + pageLabel(c.anchors[0].page);
   return c.title || c.name || [...new Set((c.anchors || []).map((a) => pageLabel(a.page)))].join(', ');
 }
 export function addReference(card) {
@@ -175,11 +179,13 @@ async function message(c) {
   }
   for (const item of refs) {
     if (item.kind === 'file') append({ text: label(item) + '\n' + item.text, images: item.images });
-    else if (item.kind === 'pin') {
+    else if (item.kind === 'pin' || item.kind === 'region') {
       requireCopy();
+      const page = pageLabel(item.anchors[0].page);
+      const crop = await rawPin(item, 1800, item.kind === 'region' ? item.rotation : undefined);
       append({
-        text: label(item) + ' · ' + pageLabel(item.anchors[0].page),
-        images: [(await rawPin(item, 1800)).toDataURL('image/jpeg', 0.85)],
+        text: item.title ? item.title + ' · ' + page : label(item),
+        images: [crop.toDataURL('image/jpeg', 0.85)],
       });
     } else {
       requireCopy();
@@ -245,7 +251,8 @@ async function run(preview = false) {
     includePage = false;
     draft = '';
     save();
-    showChat();
+    if ($('thread')) showChat();
+    else chatHooks.changed();
     try {
       const answer = await folio.chat(profile.id, request, messages);
       turn.answer = answer;
@@ -256,8 +263,13 @@ async function run(preview = false) {
     } finally {
       if (S.id === id) {
         save();
-        if (token === request) token = null;
+        if (token === request) {
+          cancelAnimationFrame(answerFrame);
+          answerFrame = 0;
+          token = null;
+        }
         if ($('thread')) showChat();
+        else chatHooks.changed();
       }
     }
   } finally {
@@ -265,20 +277,39 @@ async function run(preview = false) {
     if (token === request) token = null;
   }
 }
+function nearEnd(thread) {
+  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
+}
+function renderTurn(turn, target, pending) {
+  if (pending && !turn.answer.trimStart()) {
+    target.classList.add('pending');
+    target.replaceChildren(el('span', { role: 'status', textContent: T('正在等待回答…', 'Waiting for a response…') }));
+    return;
+  }
+  target.classList.remove('pending');
+  renderMath(turn.answer, target);
+}
 folio.on('delta', ({ token: t, text }) => {
   if (t !== token || !S.state) return;
   const turn = active()?.turns.at(-1);
   if (!turn) return;
   turn.answer += text;
-  const target = document.getElementById('answer-' + turn.id);
-  if (target) {
-    const thread = $('thread'),
-      bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
-    renderMath(turn.answer, target);
+  if (answerFrame || !$('thread')) return;
+  // A provider can deliver many deltas before Chromium gets a chance to paint.
+  answerFrame = requestAnimationFrame(() => {
+    answerFrame = 0;
+    const target = $('answer-' + turn.id);
+    if (token !== t || !target) return;
+    const thread = $('thread'), bottom = nearEnd(thread);
+    renderTurn(turn, target, true);
     if (bottom) thread.scrollTop = thread.scrollHeight;
-  }
+  });
 });
 export function showChat() {
+  chatHooks.changed();
+  const previous = $('thread');
+  const lastAnswer = previous?.lastElementChild?.id;
+  const readingY = previous && !nearEnd(previous) ? previous.scrollTop : null;
   document.querySelector('#canvasArea .composer')?.remove();
   $('ask').hidden = floating;
   const host = $('rightContent');
@@ -335,7 +366,7 @@ export function showChat() {
       );
     };
     const a = el('div', { class: 'message', id: 'answer-' + t.id });
-    renderMath(t.answer, a);
+    renderTurn(t, a, !!token && t === c.turns.at(-1));
     thread.append(q, a);
     timeline.append(btn('●', () => q.scrollIntoView({ block: 'start' })));
   }
@@ -411,18 +442,14 @@ export function showChat() {
     grip.onpointerup = () => (grip.onpointermove = null);
   };
   const chips = el('div', { class: 'tools' });
-  attachments.forEach((r, i) =>
-    chips.append(
-      btn(
-        label(r) + ' ×',
-        () => {
-          attachments.splice(i, 1);
-          showChat();
-        },
-        'chip'
-      )
-    )
-  );
+  attachments.forEach((r, i) => {
+    const chip = btn(label(r) + ' ×', () => {
+      attachments.splice(i, 1);
+      showChat();
+    }, 'chip');
+    chip.prepend(icon({ pin: 'pin', region: 'square-dashed', note: 'highlighter', file: 'paperclip' }[r.kind]));
+    chips.append(chip);
+  });
   composer.append(chips);
   if (attachments.some((a) => a.kind === 'note' && !a.id)) {
     for (const a of attachments.filter((a) => a.kind === 'note' && !a.id)) {
@@ -523,5 +550,6 @@ export function showChat() {
       if (card) addReference(card);
     } else await addFiles([...e.dataTransfer.files]);
   });
-  thread.scrollTop = thread.scrollHeight;
+  thread.scrollTop = readingY !== null && lastAnswer && lastAnswer === thread.lastElementChild?.id
+    ? readingY : thread.scrollHeight;
 }

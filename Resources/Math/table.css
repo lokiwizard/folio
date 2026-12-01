@@ -1,0 +1,24 @@
+.answer-table {
+    max-width: 100%;
+    overflow-x: auto;
+    margin-block: .5em;
+}
+.answer-table table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: normal;
+    font: inherit;
+    font-size: .95em;
+    font-variant-numeric: tabular-nums;
+}
+.answer-table :is(th, td) {
+    min-width: 4.5em;
+    padding: .36em .6em;
+    border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+.answer-table th {
+    font-weight: 600;
+    background: color-mix(in srgb, currentColor 6%, transparent);
+}

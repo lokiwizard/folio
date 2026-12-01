@@ -7,8 +7,8 @@
   --text: #202024;
   --muted: #75757a;
   --line: #d8d8dc;
-  --accent: #417de4;
-  --tint: #e4ecfc;
+  --accent: color-mix(in srgb, var(--system-accent, Highlight) 82%, black);
+  --tint: color-mix(in srgb, var(--accent) 12%, var(--panel));
   --field: #e7e7e9;
   --pill: #f0f0f1;
   --glass: 65%;
@@ -31,8 +31,7 @@
   --text: #f1f1f3;
   --muted: #acacb3;
   --line: #464649;
-  --accent: #8bacff;
-  --tint: #303e5a;
+  --accent: color-mix(in srgb, var(--system-accent, Highlight) 73%, white);
   --field: #38383b;
   --pill: #343437;
   --shadow: 0 1px 3px #0003;
@@ -161,8 +160,7 @@ header button,
   background: var(--field);
 }
 #appTitle,
-#docTitle,
-#paperTitle {
+#docTitle {
   font-size: 14px;
   font-weight: 600;
   overflow: hidden;
@@ -172,13 +170,6 @@ header button,
 #docTitle {
   margin-left: 7px;
   color: var(--muted);
-}
-#paperTitle {
-  background: var(--bar);
-  height: 28px;
-  min-height: 28px;
-  border-bottom: 1px solid var(--line);
-  padding: 4px 13px;
 }
 #library {
   overflow: auto;
@@ -293,6 +284,7 @@ aside {
   inset: 0;
   overflow: auto;
   outline: none;
+  cursor: default;
   scrollbar-gutter: stable;
 }
 .pdfViewer .page {
@@ -338,10 +330,10 @@ aside {
   color: var(--accent);
 }
 .tabs small {
-  border-radius: 10px;
-  background: var(--field);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
-  padding: 1px 5px;
+  font-weight: 500;
 }
 .scroll {
   overflow: auto;
@@ -380,7 +372,6 @@ footer #next {
 #navList button {
   overflow-wrap: anywhere;
 }
-.thumbnail,
 .card {
   border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   background: var(--paper);
@@ -472,6 +463,15 @@ footer #next {
 .popover button {
   border: 0;
   background: transparent;
+}
+.quickHighlight::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  background: var(--tag-color, var(--accent));
 }
 .popover button:hover {
   background: var(--field);
@@ -566,7 +566,7 @@ footer #next {
   min-height: 0;
   padding: 6px 0 0;
   margin-top: 6px;
-  border-top: 1px solid var(--line);
+  border: 0;
   background: none;
   font-size: 12px;
 }
@@ -574,18 +574,14 @@ footer #next {
   margin-top: 5px;
 }
 .memoBox {
-  margin-top: 6px;
-  background: var(--field);
-  border-radius: 6px;
-  padding: 7px 9px;
-}
-.memoBox small {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  margin: 10px 0 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line);
   color: var(--muted);
-  justify-content: space-between;
+}
+.memoBox time {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .memo {
   font-size: var(--memo);
@@ -594,10 +590,16 @@ footer #next {
 }
 .quote {
   white-space: pre-wrap;
+  text-align: justify;
+  overflow-wrap: anywhere;
   font-size: 15.5px;
   line-height: 1.45;
   margin: 7px 0;
 }
+.quote .formula { white-space: normal; text-align: start; }
+.quote .formula.display { text-align: center; overflow-x: auto; }
+.quote.truncated { max-height: 5.8em; }
+.quote.plainPassage { user-select: text; cursor: text; }
 .truncated {
   display: -webkit-box;
   -webkit-line-clamp: 4;
@@ -689,7 +691,7 @@ textarea {
 .marquee {
   position: fixed;
   border: 1.5px dashed var(--accent);
-  background: #78a6ff24;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   pointer-events: none;
   z-index: 20;
 }
@@ -703,6 +705,9 @@ textarea {
   padding: 10px;
 }
 .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   background: var(--tint);
   color: var(--accent);
@@ -730,12 +735,18 @@ textarea {
 .message {
   white-space: pre-wrap;
   user-select: text;
-  background: var(--paper);
-  border-radius: 10px;
-  border: 1px solid var(--line);
+  padding: 4px 2px 10px;
 }
 .message.user {
-  background: var(--tint);
+  background: color-mix(in srgb, var(--text) 6%, var(--panel));
+  width: fit-content;
+  max-width: 96%;
+  margin-inline-start: auto;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+.message.pending {
+  color: var(--muted);
 }
 .composer {
   border: 1px solid var(--line);
@@ -830,6 +841,37 @@ textarea {
   border-radius: 10px;
   margin: 10px 0;
   padding: 13px;
+}
+.tagSetting {
+  gap: 8px;
+  padding: 7px 0;
+}
+.tagSetting + .tagSetting {
+  border-top: 1px solid var(--line);
+}
+.tagSetting input:not([type='color']) {
+  flex: 1;
+}
+.tagSetting button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.tagSetting button:hover,
+.tagSetting button[aria-pressed='true'] {
+  color: var(--accent);
+}
+.serviceStatus {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.serviceStatus[data-result='success'] {
+  color: light-dark(#257046, #80c39b);
+}
+.serviceStatus[data-result='error'] {
+  color: light-dark(#ad312c, #ff9993);
 }
 .settingsGrid h3 {
   font-size: 15px;
@@ -977,9 +1019,6 @@ textarea {
   outline: 0;
   border-color: var(--line);
 }
-.memoBox {
-  background: color-mix(in srgb, var(--text) 5%, var(--paper));
-}
 .card[data-drop='delete'] {
   outline: 2px solid #ba5b52;
 }
@@ -1110,7 +1149,7 @@ textarea {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 .thumbnail.current {
-  background: var(--tint);
+  background: transparent;
   color: var(--accent);
   font-weight: 600;
 }
@@ -1335,24 +1374,23 @@ textarea {
   font-size: 12px;
   font-weight: 550;
 }
-.card .memoBox {
-  padding: 8px 9px;
-  margin-top: 7px;
-}
-.memoBox small {
-  justify-content: flex-start;
-}
-.memoBox small .icon {
-  width: 12px;
-  height: 12px;
-  color: #ae7744;
-}
-.memoBox time {
-  margin-left: auto;
-}
 .card .memo {
-  line-height: 1.5;
-  margin: 4px 0 0;
+  line-height: 1.55;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.card .cardAction {
+  opacity: 0;
+}
+.card:hover .cardAction,
+.card:focus-within .cardAction {
+  opacity: 1;
+}
+@media (hover: none) {
+  .card .cardAction,
+  .card .markFigure {
+    opacity: 1;
+  }
 }
 .menuList {
   min-width: 196px;
@@ -1438,8 +1476,7 @@ textarea {
   color: var(--muted);
 }
 @container (max-width:205px) {
-  .tabs button span,
-  .tabs small {
+  #navTabs button span {
     display: none;
   }
   .tabs .icon {
@@ -1520,7 +1557,7 @@ textarea {
   border-radius: 7px;
 }
 :root[data-dark='true'] .doneButton {
-  color: #172136;
+  color: var(--bg);
 }
 .markupTools,
 .markupProperties,
@@ -1676,14 +1713,14 @@ textarea {
   z-index: 2;
   transform-origin: 0 0;
   resize: none;
-  outline: 2px solid #397bd6;
+  outline: 2px solid var(--accent);
   outline-offset: 0;
   border: 0;
   border-radius: 0;
 }
 .markupTextFrame {
   pointer-events: none;
-  background: #6f9fea17;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 .markupTextInput {
   padding: 0;
@@ -1709,7 +1746,7 @@ textarea {
   font-family: 'Segoe UI', sans-serif;
   line-height: 1.2;
   background: #ffffffed;
-  border: 1px solid #397bd6;
+  border: 1px solid var(--accent);
   border-radius: 0;
   padding: 3px;
 }

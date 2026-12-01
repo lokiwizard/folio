@@ -24,6 +24,17 @@ import { configHooks, settings, init, apply, modelPicker, language } from './set
 let right = 'pin',
   nav = false,
   inspector = true;
+function updateTabCounts() {
+  const counts = { pin: 0, note: 0, chat: 0 };
+  for (const c of S.state?.cards || []) if (c.kind === 'pin' || c.kind === 'note') counts[c.kind]++;
+  counts.chat = S.state?.chats.filter(c => c.turns.length > 0).length || 0;
+  for (const b of $('rightTabs').children) {
+    const count = counts[b.dataset.kind];
+    b.lastElementChild.hidden = !count;
+    b.lastElementChild.textContent = count || '';
+    b.setAttribute('aria-description', count ? String(count) : '');
+  }
+}
 function tab(kind = right, focus) {
   right = kind;
   inspector = true;
@@ -39,15 +50,12 @@ function tab(kind = right, focus) {
       b.setAttribute('aria-label', t);
       b.title = t;
       b.setAttribute('aria-pressed', String(k === right));
-      b.replaceChildren(
-        icon({ pin: 'pin', note: 'highlighter', chat: 'messages-square' }[k]),
-        el('span', { textContent: t })
-      );
-      if (right === k && k !== 'chat' && S.state)
-        b.append(el('small', { textContent: String(S.state.cards.filter((c) => c.kind === k).length) }));
+      b.dataset.kind = k;
+      b.append(el('small'));
       return b;
     })
   );
+  updateTabCounts();
   if (!S.doc) return;
   if (right === 'chat') showChat();
   else {
@@ -64,8 +72,6 @@ function layout() {
   $('rightDivider').hidden = !inspector;
   $('navToggle').classList.toggle('active', nav);
   $('rightToggle').classList.toggle('active', inspector);
-  $('paperTitle').hidden = !nav;
-  $('docTitle').hidden = nav;
   const room = Math.max(230, innerWidth - (nav ? $('navigation').offsetWidth + 7 : 0) - 347);
   $('inspector').style.maxWidth = Math.min(innerWidth * 0.5, room) + 'px';
   $('inspector').style.width =
@@ -81,7 +87,7 @@ function shell() {
   document.querySelectorAll('[data-doc]').forEach((n) => (n.hidden = !opened));
   $('docTitle').textContent = opened ? S.name.replace(/\.pdf$/i, '') : '';
   document.title = opened ? S.name + ' · Folio' : 'Folio';
-  $('paperTitle').textContent = $('docTitle').textContent;
+  $('docTitle').title = $('docTitle').textContent;
   layout();
   if (!opened) {
     const recents = $('recents');
@@ -174,6 +180,7 @@ Object.assign(reader.hooks, {
   },
   changed: () => {
     if (right === 'note') tab(right);
+    else updateTabCounts();
   },
   quote: addReference,
   remove: removeCard,
@@ -182,6 +189,7 @@ Object.assign(reader.hooks, {
 Object.assign(cardHooks, { chat: addReference, tab });
 Object.assign(chatHooks, {
   tab: () => tab('chat'),
+  changed: updateTabCounts,
   settings: () => settings('ai'),
   models: modelPicker,
 });

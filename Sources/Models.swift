@@ -62,6 +62,7 @@ struct Excerpt: Codable, Identifiable {
     var customTitle: String?
     var sourceHighlight: PDFHighlightID?
     var usesTagColor: Bool?
+    var plainTextLayout: Bool?
 
     func matches(_ query: String) -> Bool {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)

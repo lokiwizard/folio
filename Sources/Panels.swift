@@ -6,10 +6,7 @@ struct NavigationPane: View {
     @State private var editing: Bookmark?
     var body: some View {
         VStack(spacing: 0) {
-            SidebarTabs(items: NavigationTab.allCases, selection: r.nav, title: { L($0.rawValue) },
-                        icon: { tab in
-                            switch tab { case .pages: "rectangle.on.rectangle"; case .outline: "list.bullet"; case .marks: "bookmark" }
-                        }, select: { r.nav = $0 })
+            SidebarTabs(items: NavigationTab.allCases, selection: r.nav, title: { L($0.rawValue) }, select: { r.nav = $0 })
             Divider()
             switch r.nav {
             case .pages:
@@ -28,7 +25,10 @@ struct NavigationPane: View {
                     ScrollView { VStack(alignment: .leading, spacing: 7) { OutlineChildren(r: r, item: root) }.frame(maxWidth: .infinity, alignment: .leading).padding(9) }
                 } else { SectionEmpty(symbol: "list.bullet.indent", title: L("没有内置目录"), detail: L("可通过页面或书签定位。")) }
             case .marks:
-                if r.state.bookmarks.isEmpty { SectionEmpty(symbol: "bookmark", title: L("还没有书签"), detail: bilingual("点更多菜单中的「添加书签」，或按 ⌘D。", "Choose Add bookmark from More, or press ⌘D.")) }
+                if r.state.bookmarks.isEmpty {
+                    SectionEmpty(symbol: "bookmark", title: L("还没有书签"), detail: "",
+                                 actionTitle: bilingual("添加当前页书签", "Bookmark current page"), action: r.addBookmark)
+                }
                 else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
@@ -67,13 +67,16 @@ private struct PageThumb: View {
         Button { r.go(index) } label: {
             VStack(spacing: 7) {
                 Group {
-                    if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() } else { Rectangle().fill(.white.opacity(0.7)) }
-                }.frame(width: 122, height: 150)
-                    .padding(3).background(.white).shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                Text(pageName(index)).font(InspectorType.detail.monospacedDigit()).foregroundStyle(r.pageIndex == index ? Color.blue : PaperStyle.muted)
-            }.padding(.vertical, 8).frame(maxWidth: .infinity).sidebarCardSurface()
-                .overlay { if r.pageIndex == index { RoundedRectangle(cornerRadius: 10).strokeBorder(.blue.opacity(0.55), lineWidth: 1) } }
-        }.buttonStyle(ReaderButtonStyle(radius: 10)).accessibilityLabel(pageName(index))
+                    if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
+                    else { Rectangle().fill(PaperStyle.surface).aspectRatio(122.0 / 150, contentMode: .fit) }
+                }
+                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
+                .overlay { if r.pageIndex == index { Rectangle().strokeBorder(PaperStyle.accent, lineWidth: 2) } }
+                .frame(width: 122, height: 150)
+                Text(pageName(index)).font(InspectorType.detail.monospacedDigit())
+                    .foregroundStyle(r.pageIndex == index ? PaperStyle.accent : PaperStyle.muted)
+            }.padding(.vertical, 6).frame(maxWidth: .infinity).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(pageName(index)).accessibilityAddTraits(r.pageIndex == index ? .isSelected : [])
             .task(id: request) {
                 let result = await r.pageThumbnails?.image(for: request, excerpts: r.state.excerpts, tags: r.prefs.tags, deleted: r.state.deletedHighlights ?? [])
                 if !Task.isCancelled { image = result }
@@ -125,8 +128,7 @@ struct Inspector: View {
         VStack(alignment: .leading, spacing: 0) {
             SidebarTabs(items: Panel.allCases, selection: r.panel,
                         title: { $0 == .chat ? bilingual("对话", "Chat") : $0 == .notes ? bilingual("批注", "Marks") : L($0.rawValue) },
-                        icon: { $0 == .pins ? "pin" : $0 == .notes ? "highlighter" : "bubble.left.and.bubble.right" },
-                        count: { $0 == .notes ? r.state.excerpts.count : $0 == .pins ? r.state.pins.count : nil }) { panel in
+                        count: { $0 == .notes ? r.state.excerpts.count : $0 == .pins ? r.state.pins.count : r.conversations.count }) { panel in
                 if panel == .chat { r.composerOpen = true }
                 r.panel = panel
             }
@@ -191,17 +193,11 @@ struct Inspector: View {
                                 if let i = r.state.pins.firstIndex(where: { $0.id == pin.id }) { r.state.pins[i].cardScale = size }
                             }, toggle: {
                                 if let i = r.state.pins.firstIndex(where: { $0.id == pin.id }) { r.state.pins[i].collapsed.toggle() }
-                            }, drag: drag, commit: r.moveCard) {
-                                if let title = pin.customTitle {
-                                    Text(title).font(InspectorType.control.weight(.semibold)).lineLimit(1).help(title)
-                                }
-                                Button { r.go(pin.source) } label: {
-                                    Label(pageName(pin.source.page), systemImage: "arrow.up.left").font(InspectorType.detail.weight(.medium))
-                                }.buttonStyle(ReaderButtonStyle()).foregroundStyle(PaperStyle.accent).fixedSize()
-                                Button { editingPin = pin } label: {
-                                    Image(systemName: "square.and.pencil").frame(width: 24, height: 24)
-                                }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary)
-                                    .help(L("编辑备注")).accessibilityLabel(L("编辑备注"))
+                            }, page: pin.source.page, goToPage: { r.go(pin.source) },
+                                        memoTitle: pin.note == nil ? bilingual("添加备注", "Add comment") : L("编辑备注"),
+                                        editMemo: { editingPin = pin }, drag: drag, commit: r.moveCard) {
+                                let title = pin.customTitle ?? L("便签")
+                                Text(title).font(InspectorType.control.weight(.semibold)).lineLimit(1).help(title)
                             } content: {
                                 if let store = r.pinPreviews {
                                     let page = r.document?.safePage(pin.source.page)
@@ -221,8 +217,7 @@ struct Inspector: View {
                                 Button(L("卡片颜色…")) { coloring = pin }
                                 moveCommands(ref, ids: r.state.pins.map(\.id))
                                 Divider()
-                                Button(bilingual("标注图片…", "Mark Up Image…")) { enlarged = pin }
-                                Button(L("放大便签")) { enlarged = pin }
+                                Button(bilingual("查看与标注图片…", "View and Mark Up Image…")) { enlarged = pin }
                                 Button(L("复制图片")) { r.copyPin(pin.id) }
                                 Button(L("移除便签")) { r.deleteCard(ref) }
                             }.id(pin.id).transition(.opacity)
@@ -267,7 +262,6 @@ struct Inspector: View {
                             Image(systemName: "chevron.down").font(.caption2)
                         }.padding(.horizontal, 8).frame(height: 29).sidebarFieldSurface()
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .padding(.horizontal, 7).frame(height: 29).sidebarFieldSurface()
                 }.padding(.horizontal, 9).padding(.bottom, 10)
                 Divider()
                 ScrollView {
@@ -284,7 +278,13 @@ struct Inspector: View {
                                 if let i = r.state.excerpts.firstIndex(where: { $0.id == entry.id }) { r.state.excerpts[i].cardScale = value }
                             }, toggle: {
                                 if let i = r.state.excerpts.firstIndex(where: { $0.id == entry.id }) { r.state.excerpts[i].collapsed = !(entry.collapsed ?? false) }
-                            }, drag: drag, commit: r.moveCard) {
+                            }, page: entry.lines.first?.page, goToPage: {
+                                guard let anchor = entry.lines.first else { return }
+                                r.setRegionMode(false)
+                                r.go(anchor)
+                                r.focusHighlight(HighlightHit(id: entry.id, line: anchor))
+                            }, memoTitle: entry.note.isEmpty ? bilingual("添加备注", "Add comment") : L("编辑备注"),
+                                        editMemo: { editing = entry }, drag: drag, commit: r.moveCard) {
                                 HStack(spacing: 6) {
                                     if let tag { Circle().fill(Color(nsColor: tag.ink.color)).frame(width: 7, height: 7) }
                                     else { Image(systemName: "note.text").foregroundStyle(.secondary) }
@@ -294,46 +294,30 @@ struct Inspector: View {
                                     } else {
                                         Text(tag?.displayName ?? L("批注")).font(InspectorType.detail.weight(.semibold)).lineLimit(1)
                                     }
-                                    if entry.collapsed == true, let line = entry.lines.first {
-                                        Text("· " + String(line.page + 1)).font(InspectorType.detail).foregroundStyle(.secondary)
-                                    }
                                 }
                             } content: {
                                 VStack(alignment: .leading, spacing: 9) {
                                     if !entry.text.isEmpty {
-                                        AnnotationPassage(text: entry.text, scale: size)
+                                        AnnotationPassage(text: entry.text, scale: size,
+                                                          plainText: entry.plainTextLayout == true && r.document?.allowsCopying == true)
                                     }
                                     if !entry.note.isEmpty {
                                         SidebarMemo(text: entry.note, date: entry.noteEditedAt, font: r.memoFont) { editing = entry }
                                     }
-                                    Divider()
-                                    HStack(spacing: 6) {
-                                        if let anchor = entry.lines.first {
-                                            Button {
-                                                r.setRegionMode(false)
-                                                r.go(anchor)
-                                                r.focusHighlight(HighlightHit(id: entry.id, line: anchor))
-                                            } label: {
-                                                HStack(spacing: 4) {
-                                                    Text(pageName(anchor.page))
-                                                    Image(systemName: "arrow.up.right").font(.caption)
-                                                }
-                                            }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.blue)
-                                        }
-                                        Spacer(minLength: 0)
-                                        if entry.note.isEmpty {
-                                            Button { editing = entry } label: {
-                                                Label(bilingual("添加备注", "Add comment"), systemImage: "pencil")
-                                            }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary)
-                                        } else {
-                                            Text("ID: #ANN-" + entry.id.uuidString.prefix(6))
-                                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                                        }
-                                    }.font(.system(size: 13))
-                                }.padding(.horizontal, 13).padding(.bottom, 12)
+                                }.padding(.horizontal, 13).padding(.bottom, 8)
                             } actions: {
                                 moveCommands(ref, ids: entries.map(\.id))
                                 Divider()
+                                if !entry.text.isEmpty, r.document?.allowsCopying == true {
+                                    Toggle(bilingual("纯文本两端对齐", "Justify plain text"), isOn: Binding(
+                                        get: { entry.plainTextLayout == true },
+                                        set: { enabled in
+                                            if let i = r.state.excerpts.firstIndex(where: { $0.id == entry.id }) {
+                                                r.state.excerpts[i].plainTextLayout = enabled
+                                            }
+                                        }
+                                    ))
+                                }
                                 Menu(L("更改标签")) {
                                     ForEach(r.prefs.tags) { tag in
                                         Button { r.assignTag(tag.id, to: entry.id) } label: {
@@ -357,43 +341,6 @@ struct Inspector: View {
     }
 }
 
-private struct AnnotationPassage: View {
-    let text: String
-    let scale: Double
-    @State private var expanded = false
-    @State private var visibleHeight: CGFloat = 0
-    @State private var measuredHeight: CGFloat = 0
-
-    private func passage(limit: Int?) -> some View {
-        Text(verbatim: text).font(.system(size: 15 * scale)).lineSpacing(3)
-            .lineLimit(limit).fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private var disclosure: some View {
-        Button { expanded.toggle() } label: {
-            HStack(spacing: 4) {
-                Text(expanded ? bilingual("收起全文", "Show less") : bilingual("展开全文", "Show full text"))
-                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
-            }.font(.system(size: 13, weight: .medium)).padding(.vertical, 3)
-        }.buttonStyle(ReaderButtonStyle()).foregroundStyle(PaperStyle.accent)
-    }
-    var body: some View {
-        let overflows = abs(measuredHeight - visibleHeight) > 1
-        VStack(alignment: .leading, spacing: 3) {
-            if expanded && overflows { disclosure }
-            passage(limit: expanded ? nil : 5)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleHeight = $0 }
-                .background(alignment: .topLeading) {
-                    // One extra line detects truncation without laying out a long excerpt in full.
-                    passage(limit: expanded ? 5 : 6)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
-                        .hidden().accessibilityHidden(true).allowsHitTesting(false)
-                }
-            if !expanded && overflows { disclosure }
-        }
-    }
-}
-
 private struct SidebarMemo: View {
     let text: String
     let date: Date?
@@ -401,19 +348,18 @@ private struct SidebarMemo: View {
     let edit: () -> Void
     var body: some View {
         Button(action: edit) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    Image(systemName: "bubble.left").foregroundStyle(.orange)
-                    Text(bilingual("我的思考", "My thoughts"))
-                    Spacer(minLength: 0)
-                    if let date {
-                        Text(date.formatted(.dateTime.month().day().hour().minute())).lineLimit(1)
-                    }
-                }.font(.system(size: 11)).foregroundStyle(.secondary)
-                Text(verbatim: text).font(font)
+            VStack(alignment: .leading, spacing: 3) {
+                if let date {
+                    Text(date, format: .dateTime.month().day().hour().minute())
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Text(verbatim: text).font(font).lineSpacing(2).foregroundStyle(PaperStyle.muted)
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            }.padding(9).frame(maxWidth: .infinity, alignment: .leading).sidebarFieldSurface()
-        }.buttonStyle(ReaderButtonStyle()).help(L("编辑备注"))
+            }.padding(.leading, 9).frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(PaperStyle.line).frame(width: 2).accessibilityHidden(true)
+                }
+        }.buttonStyle(.plain).help(L("编辑备注")).accessibilityHint(L("编辑备注"))
     }
 }
 
@@ -571,7 +517,7 @@ struct ChatPane: View {
             HStack(spacing: 0) {
                 ScrollViewReader { reader in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 12) {
                             if showsPrompts {
                                 ForEach(r.paperPrompts) { prompt in
                                     Button {
@@ -587,14 +533,20 @@ struct ChatPane: View {
                                     }.buttonStyle(ReaderButtonStyle())
                                 }
                             }
-                            ForEach(r.chat) { line in
-                                bubble(line.role, line.bubbleText, selection: line.selection, time: line.createdAt).contextMenu {
-                                    if line.role == "user" {
-                                        Button(bilingual("删除这轮问答", "Delete this exchange"), role: .destructive) { r.deleteExchange(line.id) }
-                                            .disabled(r.sending)
+                            // Virtualize history only. The live row must keep receiving updates
+                            // while the transcript follows the bottom or the user reads above it.
+                            if !r.chat.isEmpty {
+                                LazyVStack(alignment: .leading, spacing: 12) {
+                                    ForEach(r.chat) { line in
+                                        bubble(line.role, line.bubbleText, selection: line.selection, time: line.createdAt).contextMenu {
+                                            if line.role == "user" {
+                                                Button(bilingual("删除这轮问答", "Delete this exchange"), role: .destructive) { r.deleteExchange(line.id) }
+                                                    .disabled(r.sending)
+                                            }
+                                        }
+                                        .background { anchor(line.id) }.id(line.id)
                                     }
                                 }
-                                .background { anchor(line.id) }.id(line.id)
                             }
                             if !r.sending, let pending = r.citation {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -615,7 +567,7 @@ struct ChatPane: View {
                                         Text(ThinkingIndicator.title).font(InspectorType.detail).foregroundStyle(.secondary)
                                     }
                                 }
-                                else { bubble("assistant", r.partialAnswer) }
+                                else { bubble("assistant", r.partialAnswer, streaming: true) }
                             }
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                             .background { TranscriptScrollMarker(conversation: r.conversationID, sending: r.sending, showsPrompts: showsPrompts) }
@@ -644,20 +596,13 @@ struct ChatPane: View {
             Button(L("取消"), role: .cancel) {}
         }
     }
-    private func bubble(_ role: String, _ text: String, selection: Citation? = nil, time: Date? = nil) -> some View {
+    private func bubble(_ role: String, _ text: String, selection: Citation? = nil, time: Date? = nil, streaming: Bool = false) -> some View {
         let user = role == "user"
         return VStack(alignment: user ? .trailing : .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: user ? "person" : "text.bubble.fill")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 21, height: 21)
-                    .background((user ? Color.secondary : PaperStyle.accent).opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-                Text(user ? L("提问") : L("回答")).font(.system(size: 13, weight: .semibold))
-                if user, let time {
-                    Text(time, format: .dateTime.hour().minute()).font(.system(size: 12)).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }.foregroundStyle(user ? PaperStyle.muted : PaperStyle.text)
+            if user, let time {
+                Text(time, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             if let selection {
                 VStack(alignment: .leading, spacing: 5) {
                     SourceChips(r: r, cite: selection)
@@ -668,13 +613,13 @@ struct ChatPane: View {
             }
             Group {
                 if user { Text(text).textSelection(.enabled).font(InspectorType.reading).lineSpacing(4) }
-                else { MathAnswer(text: text) }
+                else { MathAnswer(text: text, streaming: streaming) }
             }
                 .padding(.horizontal, user ? 10 : 0).padding(.vertical, user ? 8 : 0)
                 .background { if user { RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.055)) } }
         }.padding(.leading, user ? 18 : 0)
             .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
-
+            .accessibilityElement(children: .contain).accessibilityLabel(user ? L("提问") : L("回答"))
     }
 }
 private struct SourceChips: View {

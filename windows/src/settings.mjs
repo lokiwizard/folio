@@ -32,6 +32,12 @@ const prompts = [
 ];
 let endpoints = {};
 export function init(config) {
+  const accent = color => {
+    if (/^[0-9a-f]{8}$/i.test(color))
+      document.documentElement.style.setProperty('--system-accent', '#' + color.slice(0, 6));
+  };
+  accent(config.accent);
+  folio.on('accent', accent);
   endpoints = config.endpoints;
   S.profiles = config.profiles;
   S.recents = config.recents;
@@ -166,6 +172,7 @@ export function settings(tab = 'appearance') {
       for (const tag of S.settings.tags) {
         const name = el('input', {
           value: tagTitle(tag),
+          ariaLabel: T('标签名称', 'Tag name'),
           onchange: async (e) => {
             if (e.target.value.trim()) {
               tag.name = e.target.value.trim();
@@ -177,30 +184,30 @@ export function settings(tab = 'appearance') {
         const color = el('input', {
           type: 'color',
           value: tag.color,
+          ariaLabel: T('标签颜色', 'Tag color'),
           onchange: async (e) => {
             tag.color = e.target.value;
             tag.override = true;
             await update();
           },
         });
-        body.append(
-          row(
-            color,
-            name,
-            btn(tag.id === S.settings.defaultTag ? '●' : '○', async () => {
-              S.settings.defaultTag = tag.id;
-              await update();
-            }),
-            btn(T('删除', 'Delete'), async () => {
-              if (S.settings.tags.length <= 1) return;
-              S.settings.tags = S.settings.tags.filter((t) => t !== tag);
-              if (tag.id === S.settings.defaultTag) S.settings.defaultTag = S.settings.tags[0].id;
-              for (const c of S.state?.cards || []) if (c.tag === tag.id) c.tag = S.settings.defaultTag;
-              if (S.state) save();
-              await update();
-            })
-          )
-        );
+        const isDefault = btn(tag.id === S.settings.defaultTag ? '●' : '○', async () => {
+          S.settings.defaultTag = tag.id;
+          await update();
+        });
+        isDefault.title = T('设为默认高亮标签', 'Use as default highlight');
+        isDefault.setAttribute('aria-label', isDefault.title);
+        isDefault.setAttribute('aria-pressed', String(tag.id === S.settings.defaultTag));
+        const remove = btn(T('删除', 'Delete'), async () => {
+          if (S.settings.tags.length <= 1) return;
+          S.settings.tags = S.settings.tags.filter((t) => t !== tag);
+          if (tag.id === S.settings.defaultTag) S.settings.defaultTag = S.settings.tags[0].id;
+          for (const c of S.state?.cards || []) if (c.tag === tag.id) c.tag = S.settings.defaultTag;
+          if (S.state) save();
+          await update();
+        });
+        remove.disabled = S.settings.tags.length <= 1;
+        body.append(el('div', { class: 'row tagSetting' }, color, name, isDefault, remove));
       }
       body.append(
         btn(T('添加标签', 'Add tag'), async () => {
@@ -242,7 +249,15 @@ function serviceForm(body, refresh) {
   const base = el('input', { type: 'url' }),
     model = el('input'),
     key = el('input', { type: 'password', autocomplete: 'off' }),
-    status = el('output');
+    status = el('output', { class: 'serviceStatus', role: 'status' });
+  let revision = 0;
+  function clearStatus() {
+    revision++;
+    status.textContent = '';
+    delete status.dataset.result;
+  }
+  for (const control of [chooser, provider, base, model, key])
+    control.addEventListener('input', clearStatus);
   function fill() {
     provider.value = selected?.provider || 'OpenAI';
     base.value = selected?.base || endpoints[provider.value];
@@ -279,9 +294,27 @@ function serviceForm(body, refresh) {
         },
         'primary'
       ),
-      btn(T('测试连接', 'Test connection'), async () => {
-        const p = await store();
-        status.textContent = await folio.test(p.id);
+      btn(T('测试连接', 'Test connection'), async e => {
+        const button = e.currentTarget;
+        const request = ++revision;
+        button.disabled = true;
+        delete status.dataset.result;
+        status.textContent = T('正在测试…', 'Testing connection…');
+        try {
+          const p = await store();
+          await folio.test(p.id);
+          if (revision === request) {
+            status.dataset.result = 'success';
+            status.textContent = T('连接成功', 'Connection successful');
+          }
+        } catch (error) {
+          if (revision === request) {
+            status.dataset.result = 'error';
+            status.textContent = T('连接失败 · ', 'Connection failed · ') + (error.message || error);
+          }
+        } finally {
+          button.disabled = false;
+        }
       }),
       btn(T('删除服务', 'Remove service'), async () => {
         if (selected) {

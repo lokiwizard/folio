@@ -19,22 +19,33 @@ import {
 import { tagTitle } from './settings.mjs';
 import { go, refreshMarks } from './reader.mjs';
 import { artwork, editor } from './editor.mjs';
+import { renderMath } from '../assets/math/render.mjs';
 export const cardHooks = { chat: () => {}, tab: () => {} };
 let undo = [],
   filter = '',
   term = '',
   section = 'pin',
-  observer;
+  observer,
+  quoteObserver;
 export function resetCards() {
   undo = [];
   filter = '';
   term = '';
   observer?.disconnect();
+  quoteObserver?.disconnect();
 }
 const name = (c) =>
   c.title || (c.kind === 'pin' ? T('图表便签', 'Pinned figure') : T('批注', 'Annotation'));
 function pages(c) {
   return [...new Set(c.anchors.map((a) => a.page))].map(pageLabel).join(', ');
+}
+const cjkCharacters = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef`;
+const tightWrap = new RegExp(String.raw`(?<=[-${cjkCharacters}])\n(?=\S)|(?<=\S)\n(?=[${cjkCharacters}])`, 'gu');
+function reflowPassage(text) {
+  return text.replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, '\n')
+    .replace(/\u00ad\n(?=\S)/g, '')
+    .replace(tightWrap, '')
+    .replace(/(?<=\S)\n(?=\S)/g, ' ');
 }
 function changed() {
   save();
@@ -86,6 +97,13 @@ function cardOptions(c, e) {
     }),
     action('message-square', T('问 AI', 'Ask AI'), () => cardHooks.chat(c)),
   ];
+  if (c.kind === 'note' && c.text && S.copy) {
+    tools.push(action('text-quote', c.plainTextLayout ? T('恢复默认排版', 'Use default formatting') : T('纯文本两端对齐', 'Justify plain text'), () => {
+      c.plainTextLayout = !c.plainTextLayout;
+      save();
+      showCards('note', c.id);
+    }));
+  }
   if (c.kind === 'pin')
     tools.push(
       action('pen-line', T('标注图表', 'Mark up figure'), () => editor(c, () => showCards(section))),
@@ -154,6 +172,7 @@ export function showCards(kind = section, focus) {
   section = kind;
   const host = $('rightContent');
   observer?.disconnect();
+  quoteObserver?.disconnect();
   host.replaceChildren();
   if (!S.doc) return;
   const paper = S.id;
@@ -235,6 +254,13 @@ export function showCards(kind = section, focus) {
     },
     { root: host, rootMargin: '150px' }
   );
+  quoteObserver = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const toggle = target.nextElementSibling;
+      if (toggle && target.classList.contains('truncated'))
+        toggle.hidden = target.scrollHeight <= target.clientHeight + 1;
+    }
+  });
   for (const c of list) {
     const box = el('article', { class: 'card', draggable: true });
     box.dataset.id = c.id;
@@ -251,7 +277,7 @@ export function showCards(kind = section, focus) {
         },
         'jump'
       );
-    jump.prepend(icon('arrow-up-left'));
+    jump.append(icon('arrow-up-right'));
     const edit = async () => {
       const value = await inputDialog(T('编辑个人备注', 'Edit personal note'), c.note || '', {
         multi: true,
@@ -268,12 +294,13 @@ export function showCards(kind = section, focus) {
     kindIcon.classList.add('cardKind');
     if (tag) kindIcon.style.color = tag.color;
     head.append(kindIcon, el('strong', { textContent: c.title || (tag ? tagTitle(tag) : name(c)) }));
-    if (c.kind === 'pin') head.append(jump, iconButton('square-pen', T('编辑备注', 'Edit note'), edit));
     if (c.kind === 'note' && c.title && tag)
       head.append(el('span', { class: 'tag', textContent: tagTitle(tag) }));
+    const more = iconButton('ellipsis', T('卡片操作', 'Card actions'), (e) => cardOptions(c, e));
+    more.classList.add('cardAction');
     head.append(
       el('span', { class: 'space' }),
-      iconButton('ellipsis', T('卡片操作', 'Card actions'), (e) => cardOptions(c, e)),
+      more,
       iconButton(
         c.collapsed ? 'chevron-right' : 'chevron-down',
         T('折叠或展开', 'Collapse or expand'),
@@ -308,48 +335,43 @@ export function showCards(kind = section, focus) {
         box.append(preview);
         observer.observe(img);
       } else {
-        const quote = el('p', { class: 'quote truncated', textContent: c.text });
+        const quote = el('div', { class: 'quote truncated' });
         quote.style.fontSize = 15.5 * (c.scale || 1) + 'px';
-        box.append(quote);
-        if (c.text.length > 100)
-          box.append(btn(T('展开全文', 'Expand text'), () => quote.classList.toggle('truncated')));
+        if (c.plainTextLayout && S.copy) {
+          quote.classList.add('plainPassage');
+          quote.textContent = reflowPassage(c.text || '');
+          box.onpointerdown = (e) => { box.draggable = !quote.contains(e.target); };
+        } else {
+          renderMath(c.text || '', quote, true);
+        }
+        const more = T('展开全文', 'Expand text');
+        const toggle = btn(more, () => {
+          const clipped = quote.classList.toggle('truncated');
+          toggle.textContent = clipped ? more : T('收起全文', 'Show less');
+          toggle.setAttribute('aria-expanded', String(!clipped));
+        });
+        toggle.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        box.append(quote, toggle);
+        quoteObserver.observe(quote);
       }
       if (c.note) {
-        const memo = el(
-          'section',
-          { class: 'memoBox', onclick: edit },
-          el(
-            'small',
-            {},
-            icon('notebook-pen'),
-            T('我的思考', 'My thoughts'),
-            el('time', {
-              textContent: c.noteEditedAt
-                ? new Date(c.noteEditedAt).toLocaleString(T('zh-CN', 'en-US'), {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })
-                : '',
-            })
-          ),
-          el('p', { class: 'memo', textContent: c.note })
-        );
+        const memo = el('section', { class: 'memoBox', onclick: edit });
+        if (c.noteEditedAt) {
+          const edited = new Date(c.noteEditedAt);
+          memo.append(el('time', { textContent: edited.toLocaleString(T('zh-CN', 'en-US'), {
+            month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+          }) }));
+        }
+        memo.append(el('p', { class: 'memo', textContent: c.note }));
         box.append(memo);
       }
-      if (c.kind === 'note')
-        box.append(
-          el(
-            'footer',
-            {},
-            jump,
-            el('span', { class: 'space' }),
-            iconButton('square-pen', T('编辑备注', 'Edit note'), edit)
-          )
-        );
     }
+    const editButton = iconButton('square-pen', T('编辑备注', 'Edit note'), edit);
+    editButton.classList.add('cardAction');
+    box.append(el('footer', {}, jump, el('span', { class: 'space' }), editButton));
     box.ondragstart = (e) => {
+      if (!box.draggable) return;
       e.dataTransfer.setData('application/x-folio-card', c.id);
       e.dataTransfer.effectAllowed = 'copyMove';
       host.classList.add('dragging');

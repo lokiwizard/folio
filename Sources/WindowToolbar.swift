@@ -38,8 +38,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private func update() {
         guard let window else { return }
         let hasPaper = r.pdf != nil
-        let titleVisibility: NSWindow.TitleVisibility = hasPaper && r.showLeft ? .hidden : .visible
-        if window.titleVisibility != titleVisibility { window.titleVisibility = titleVisibility }
         if window.title != r.title { window.title = r.title }
         if reading != hasPaper || language != r.language {
             reading = hasPaper; language = r.language

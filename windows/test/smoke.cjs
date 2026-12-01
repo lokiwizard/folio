@@ -69,37 +69,154 @@ async function run() {
       assert.equal(s.cards.find((c) => c.source?.startsWith('1/')).text, 'Alpha result\nBeta result');
     });
     console.log('PASS opened PDF, imported both original highlights and extracted two-column text');
+    const count = (k) => win.locator('#rightTabs button[data-kind="' + k + '"] small');
+    await eventually(async () => assert.equal(await count('note').innerText(), '2'));
+    assert.equal(await count('pin').isVisible(), false);
+    assert.equal(await win.locator('#rightTabs .icon').count(), 0);
+    const beforeNav = await win.locator('#viewerContainer').boundingBox();
+    await win.locator('#navToggle').click();
+    assert.equal((await win.locator('#viewerContainer').boundingBox()).y, beforeNav.y);
+    assert.equal(await win.locator('#docTitle').isVisible(), true);
+    await win.locator('#navToggle').click();
+    await win.locator('#zoom').selectOption('3');
+    await win.waitForFunction(() => {
+      const view = document.getElementById('viewerContainer');
+      return view.scrollWidth > view.clientWidth;
+    });
+    const scrollCursor = await win.locator('#viewerContainer').evaluate(view => {
+      const box = view.getBoundingClientRect();
+      const barHeight = view.offsetHeight - view.clientHeight;
+      const bar = barHeight > 0 ? document.elementFromPoint(box.x + 30, box.bottom - barHeight / 2) : view;
+      view.scrollLeft = 30;
+      return [getComputedStyle(bar).cursor, view.scrollLeft];
+    });
+    assert.deepEqual(scrollCursor, ['default', 30]);
+    await win.locator('#zoom').selectOption('page-width');
+    const textSpan = win.locator('.textLayer span').filter({ hasText: 'Unrelated text' }).first();
+    await textSpan.waitFor();
+    assert.equal(await textSpan.evaluate(n => getComputedStyle(n).cursor), 'text');
     await button('批注').click();
+    const firstCard = win.locator('.card').first();
+    assert.equal(await firstCard.locator('footer .jump .icon').evaluate(i => i.style.getPropertyValue('--icon').includes('arrow-up-right')), true);
+    await firstCard.locator('footer .cardAction').focus();
+    assert.equal(await firstCard.locator('footer .cardAction').evaluate(b => getComputedStyle(b).opacity), '1');
+    await firstCard.locator('footer .cardAction').press('Enter');
+    await win.locator('dialog textarea').fill('私人备注');
+    await button('确定').click();
+    await firstCard.locator('.memoBox time').waitFor();
+    assert.equal(await firstCard.locator('.memo').innerText(), '私人备注');
+    assert.equal(await firstCard.locator('.memoBox .icon').count(), 0);
+    await firstCard.getByRole('button', { name: '卡片操作' }).click();
+    await button('纯文本两端对齐').click();
+    const plain = firstCard.locator('.plainPassage');
+    assert.equal(await plain.textContent(), 'Alpha result Beta result');
+    assert.equal(await plain.locator('*').count(), 0);
+    assert.equal(await plain.evaluate(n => getComputedStyle(n).textAlign), 'justify');
+    await plain.hover();
+    const word = await plain.evaluate(n => {
+      const range = new Range();
+      range.setStart(n.firstChild, 0);
+      range.setEnd(n.firstChild, 5);
+      const r = range.getBoundingClientRect();
+      return { left: r.left + 1, right: r.right - 1, y: r.top + r.height / 2 };
+    });
+    await win.mouse.move(word.left, word.y);
+    await win.mouse.down();
+    await win.mouse.move(word.right, word.y, { steps: 8 });
+    await win.mouse.up();
+    assert.equal(await win.evaluate(() => getSelection().toString()), 'Alpha');
+    await readState(s => assert.equal(s.cards.find(c => c.text)?.plainTextLayout, true));
+    await firstCard.getByRole('button', { name: '卡片操作' }).click();
+    await button('恢复默认排版').click();
+    const originalText = await firstCard.locator('.quote').textContent();
+    const mixed = String.raw`English 与中文 **p_value** $x_i$，另见 \[\frac{1}{2}\]。` + '\n短行。'.repeat(7);
+    const changeText = async (text) => win.evaluate(async (text) => {
+      const { S } = await import('./ui.mjs');
+      S.state.cards.find((c) => c.kind === 'note').text = text;
+      (await import('./cards.mjs')).showCards('note');
+    }, text);
+    await changeText(mixed);
+    const quote = firstCard.locator('.quote');
+    assert.equal(await quote.evaluate((n) => getComputedStyle(n).textAlign), 'justify');
+    assert.equal(await quote.locator('msub').count(), 1);
+    assert.equal(await quote.locator('.display mfrac').count(), 1);
+    assert.ok((await quote.textContent()).includes('**p_value**'));
+    const previewHeight = (await quote.boundingBox()).height;
+    await firstCard.getByRole('button', { name: '展开全文' }).click();
+    assert.ok((await quote.boundingBox()).height > previewHeight);
+    await firstCard.getByRole('button', { name: '收起全文' }).click();
+    await changeText('English\nwords\n\n中文\n段落 **literal** $x_i$');
+    await firstCard.getByRole('button', { name: '卡片操作' }).click();
+    await button('纯文本两端对齐').click();
+    assert.equal(await plain.textContent(), 'English words\n\n中文段落 **literal** $x_i$');
+    assert.equal(await plain.locator('*').count(), 0);
+    await firstCard.getByRole('button', { name: '卡片操作' }).click();
+    await button('恢复默认排版').click();
+    await changeText(originalText);
+    console.log('PASS justified annotation text, inline and display math, folding, plain justified paragraphs and mouse selection');
     await win.locator('.folioMark').first().click();
     await button('取消高亮').click();
     await readState((s) => assert.equal(s.cards.length, 1));
     await button('撤销删除').click();
     await readState((s) => assert.equal(s.cards.length, 2));
     const span = win.locator('.textLayer span').filter({ hasText: 'Unrelated text' }).first();
-    await span.scrollIntoViewIfNeeded();
-    await span.hover();
-    const lineBox = await span.boundingBox();
-    await win.mouse.move(lineBox.x + 1, lineBox.y + lineBox.height / 2);
-    await win.mouse.down();
-    await win.mouse.move(lineBox.x + lineBox.width - 1, lineBox.y + lineBox.height / 2, { steps: 12 });
-    await win.waitForFunction(() => getSelection().toString().includes('nrelated'));
-    await win.mouse.up();
-    await button('默认高亮').click();
-    await readState((s) => assert.ok(s.cards.some((c) => !c.source && c.text.includes('nrelated'))));
+    const pickTag = win.getByRole('combobox', { name: '选择标签' });
+    const selectPassage = async () => {
+      await span.scrollIntoViewIfNeeded();
+      await span.hover();
+      const lineBox = await span.boundingBox();
+      await win.mouse.move(lineBox.x + 1, lineBox.y + lineBox.height / 2);
+      await win.mouse.down();
+      await win.mouse.move(lineBox.x + lineBox.width - 1, lineBox.y + lineBox.height / 2, { steps: 12 });
+      await win.waitForFunction(() => getSelection().toString().includes('nrelated'));
+      await win.mouse.up();
+      await pickTag.waitFor();
+    };
+    await selectPassage();
+    await win.locator('#actionBar').getByRole('button', { name: '高亮', exact: true }).click();
+    await readState((s) => assert.ok(s.cards.some((c) => !c.source && c.text.includes('nrelated') && c.tag === 'preset-4')));
     const manual = win.locator('.card').filter({ hasText: 'nrelated' });
     await manual.getByRole('button', { name: '卡片操作' }).click();
     await button('删除').click();
     await readState((s) => assert.equal(s.cards.length, 2));
-    await win.locator('#clip').click();
-    const page = win.locator('.page[data-page-number="1"]'),
-      box = await page.boundingBox();
-    await win.mouse.move(box.x + box.width * 0.09, box.y + box.height * 0.1);
-    await win.mouse.down();
-    await win.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.55, { steps: 9 });
-    await win.mouse.up();
+    await selectPassage();
+    await pickTag.selectOption('preset-0');
+    await readState(s => assert.ok(s.cards.some(c => !c.source && c.text.includes('nrelated') && c.tag === 'preset-0')));
+    await manual.getByRole('button', { name: '卡片操作' }).click();
+    await button('删除').click();
+    await readState(s => assert.equal(s.cards.length, 2));
+    const selectFigure = async () => {
+      await win.locator('#clip').click();
+      const box = await win.locator('.page[data-page-number="1"]').boundingBox();
+      await win.mouse.move(box.x + box.width * 0.09, box.y + box.height * 0.1);
+      await win.mouse.down();
+      await win.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.55, { steps: 9 });
+      await win.mouse.up();
+    };
+    await selectFigure();
+    await win.locator('#actionBar').getByRole('button', { name: '问 AI' }).click();
+    assert.equal(await win.locator('.composer .chip').count(), 1);
+    assert.equal(await count('chat').isVisible(), false);
+    await win.evaluate(async () => {
+      const { S } = await import('./ui.mjs');
+      S.settings.active = 'preview';
+      S.profiles = [{ id: 'preview', provider: 'Fixture', model: 'Offline', base: 'offline' }];
+    });
+    await win.locator('#question').fill('这张图是什么？');
+    await button('预览').click();
+    await win.waitForFunction(() => document.querySelector('dialog img')?.naturalWidth > 0);
+    assert.equal(await win.locator('dialog img').count(), 1);
+    assert.doesNotMatch(await win.locator('dialog').innerText(), /私人备注/);
+    await readState(s => assert.equal(s.cards.filter(c => c.kind === 'pin').length, 0));
+    await win.locator('dialog .dialogHead button').click();
+    await win.locator('.composer .chip').click();
+    await button('便签').click();
+    await selectFigure();
     await button('固定').click();
     const pin = win.locator('.card img');
     await pin.waitFor();
+    assert.equal(await win.locator('.card footer .jump').innerText(), '第 1 页');
+    assert.equal(await count('note').innerText(), '2');
     await win.waitForFunction(() => document.querySelector('.card img')?.naturalWidth > 0);
     await pin.click();
     await button('矩形').click();
@@ -215,8 +332,14 @@ async function run() {
     await markRow.hover();
     await markRow.getByRole('button', { name: '删除书签' }).click();
     await win.locator('#navList .navEmpty').waitFor();
-    assert.match(await win.locator('#navList').innerText(), /Ctrl\+D/);
-    assert.equal(await win.locator('#navList button').count(), 0);
+    const addCurrent = win.locator('#navList').getByRole('button', { name: '添加当前页书签' });
+    await addCurrent.click();
+    await win.locator('dialog input').fill('当前页');
+    await button('确定').click();
+    await readState((s) => assert.equal(s.bookmarks[0].name, '当前页'));
+    await markRow.hover();
+    await markRow.getByRole('button', { name: '删除书签' }).click();
+    await addCurrent.waitFor();
     await win.locator('#more').click();
     const addBookmark = button('添加书签');
     assert.equal(await addBookmark.locator('kbd').innerText(), 'Ctrl+D');
@@ -300,6 +423,58 @@ async function run() {
     await button('OK').click();
     await button('Explain this figure').click();
     assert.equal(await win.locator('#question').inputValue(), 'Explain this figure');
+    await button('Chat').click();
+    const savedTable = 'Method | Score | Sample\r\n:--- | ---: | :---:\r\n' +
+      '**A** | $P(x|y)$ | `a|b`\r\n' + String.raw`B | 4 | left\|right` + '\r\n\r\nAfter the table.';
+    await win.evaluate(async (answer) => {
+      const { S } = await import('./ui.mjs');
+      S.state.chats.find(c => c.id === S.state.chatId).turns.push({
+        id: 'table-test', question: 'Compare', names: [], answer,
+      });
+    }, savedTable);
+    await button('Figures').click();
+    await button('Chat').click();
+    const answer = win.locator('#answer-table-test');
+    assert.deepEqual(await answer.locator('th').allTextContents(), ['Method', 'Score', 'Sample']);
+    assert.deepEqual(await answer.locator('th').evaluateAll(th => th.map(c => getComputedStyle(c).textAlign)),
+      ['left', 'right', 'center']);
+    assert.equal(await answer.locator('td strong').textContent(), 'A');
+    assert.equal(await answer.locator('td math').count(), 1);
+    assert.ok((await answer.locator('td code').textContent()).includes('a|b'));
+    assert.equal(await answer.locator('tbody tr').last().locator('td').last().textContent(), 'left|right');
+    assert.ok((await answer.textContent()).endsWith('After the table.'));
+    const stream = (chunk) => answer.evaluate(async (node, text) => {
+      const { renderMath } = await import('../assets/math/render.mjs');
+      renderMath(text, node);
+    }, chunk);
+    const fields = Array.from({length: 16}, (_, i) => 'Field ' + i).join('|');
+    await stream(fields + '\n--- | :');
+    assert.equal(await answer.locator('table').count(), 0);
+    const wideTable = fields + '\n' + Array(16).fill('---').join('|') + '\n| 1 | <img> |';
+    await stream(wideTable);
+    assert.equal(await answer.locator('img').count(), 0);
+    assert.equal(await answer.locator('td').nth(1).textContent(), '<img>');
+    assert.equal(await answer.locator('td').count(), 16);
+    const viewport = answer.locator('.answer-table');
+    assert.ok(await viewport.evaluate(n => {
+      n.scrollLeft = 32;
+      return n.scrollLeft === 32 && getComputedStyle(n).overflowX === 'auto' &&
+        n.parentElement.scrollWidth <= n.parentElement.clientWidth + 1;
+    }));
+    await stream(wideTable + '\n| 2 | 3 |');
+    assert.equal(await viewport.evaluate(n => n.scrollLeft), 32);
+    assert.equal(await answer.locator('tbody tr').count(), 2);
+    await stream('```md\n' + savedTable + '\n```\n\n**A** | B\n--- | --- | ---');
+    assert.equal(await answer.locator('table').count(), 0);
+    assert.equal(await answer.locator('strong').textContent(), 'A');
+    assert.ok((await answer.locator('code').textContent()).includes(':--- | ---:'));
+    await win.evaluate(async () => {
+      const { S } = await import('./ui.mjs');
+      const c = S.state.chats.find(c => c.id === S.state.chatId);
+      c.turns = c.turns.filter(t => t.id !== 'table-test');
+      (await import('./chat.mjs')).showChat();
+    });
+    console.log('PASS chat tables in history and streaming, inline formatting, literal text and horizontal scroll');
     if (process.platform === 'win32') {
       await win.locator('#more').click();
       await button('Settings…').click();
@@ -355,6 +530,83 @@ async function run() {
         'PASS Windows credential encryption, drag-to-AI, attachment, preview, streaming, math and chat history'
       );
     }
+    // Hold the reply open until the UI has shown each prefix, independently of provider credentials.
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('folio:chat');
+      ipcMain.handle('folio:chat', (event, _profile, token) => new Promise(resolve => {
+        let answer = '';
+        globalThis.__folioStream = {
+          push(text) {
+            answer += text;
+            event.sender.send('folio:delta', { token, text });
+          },
+          finish() { resolve(answer); },
+        };
+      }));
+    });
+    await win.evaluate(async () => {
+      const { S } = await import('./ui.mjs');
+      S.profiles = [{ id: 'stream-fixture', model: 'stream-fixture' }];
+      S.settings.active = 'stream-fixture';
+    });
+    await button('Chat').click();
+    await button('New chat').click();
+    await win.locator('.composerHead select').selectOption('refs');
+    await win.locator('#question').fill('Show the result progressively');
+    await button('Send').click();
+    await win.getByText('Waiting for a response…', { exact: true }).waitFor();
+    await eventually(async () => assert.ok(await app.evaluate(() => !!globalThis.__folioStream)));
+    await app.evaluate(() => globalThis.__folioStream.push('**First token**\n'));
+    await win.getByText('First token', { exact: true }).waitFor();
+    await app.evaluate(() => {
+      for (let i = 0; i < 90; i++) globalThis.__folioStream.push('Paragraph ' + i + '\n');
+    });
+    await win.waitForFunction(() => document.querySelector('.message:not(.user)').textContent.includes('Paragraph 89'));
+    const readingY = await win.locator('#thread').evaluate(n => {
+      n.scrollTop = n.scrollHeight / 4;
+      return n.scrollTop;
+    });
+    assert.ok(readingY > 0);
+    await app.evaluate(() => globalThis.__folioStream.push('Last token'));
+    await win.waitForFunction(() => document.querySelector('.message:not(.user)').textContent.endsWith('Last token'));
+    assert.equal(await win.locator('#thread').evaluate(n => n.scrollTop), readingY);
+    await app.evaluate(() => globalThis.__folioStream.finish());
+    await button('Send').waitFor();
+    assert.equal(await win.locator('#thread').evaluate(n => n.scrollTop), readingY);
+    console.log('PASS pending reply, first token and bursts before completion, manual reading position after completion');
+    const populatedChats = await win.evaluate(async () =>
+      (await import('./ui.mjs')).S.state.chats.filter(chat => chat.turns.length).length);
+    await button('Figures').click();
+    assert.equal(await count('chat').innerText(), String(populatedChats));
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('folio:accent', '8068b0ff');
+      ipcMain.removeHandler('folio:profile');
+      ipcMain.handle('folio:profile', (_event, p) => ({
+        profiles: [{ id: 'local-test', provider: p.provider, model: p.model, base: p.base }],
+        settings: { active: 'local-test' },
+      }));
+      ipcMain.removeHandler('folio:test');
+      ipcMain.handle('folio:test', () => {
+        if (globalThis.__folioTestOffline) throw Error('Offline fixture');
+        return 'OK';
+      });
+    });
+    await win.waitForFunction(() => document.documentElement.style.getPropertyValue('--system-accent') === '#8068b0');
+    await win.locator('#more').click();
+    await button('Settings…').click();
+    await button('AI services').click();
+    await win.getByLabel('Model ID').fill('local-fixture');
+    await button('Test connection').click();
+    const result = win.locator('.serviceStatus');
+    await win.getByText('Connection successful', { exact: true }).waitFor();
+    const successColor = await result.evaluate(n => getComputedStyle(n).color);
+    await app.evaluate(() => { globalThis.__folioTestOffline = true; });
+    await button('Test connection').click();
+    await win.locator('.serviceStatus[data-result="error"]').waitFor();
+    assert.match(await result.innerText(), /Offline fixture/);
+    assert.notEqual(await result.evaluate(n => getComputedStyle(n).color), successColor);
+    await win.locator('dialog .dialogHead button').click();
+    console.log('PASS card footers, persistent tab counts, region image preview, bookmark action, system accent and AI service feedback');
     // Check encrypted input and the extracted PDF through the real open dialog path.
     const locked = path.join(dir, 'locked.pdf'),
       unlocked = path.join(dir, 'unlocked.pdf');

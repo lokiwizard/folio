@@ -381,12 +381,7 @@ export async function navigation(mode = navMode) {
           { class: 'navEmpty' },
           icon('book-marked'),
           el('strong', { textContent: T('还没有书签', 'No bookmarks yet') }),
-          el('span', {
-            textContent: T(
-              '按 Ctrl+D，或在「更多」中选择「添加书签」。',
-              'Press Ctrl+D or choose Add bookmark from More.'
-            ),
-          })
+          btn(T('添加当前页书签', 'Bookmark current page'), bookmark)
         )
       );
   } else if (mode === 'outline') {
@@ -527,7 +522,7 @@ function addCard(data) {
   return card;
 }
 export function makeNote(text, anchors, tag = S.settings.defaultTag, note = '') {
-  return addCard({ kind: 'note', text, anchors, tag, note });
+  return addCard({ kind: 'note', text, anchors, tag, note, ...(note && { noteEditedAt: Date.now() }) });
 }
 function selection(ev) {
   if (!S.doc || !canCopy() || clipMode) return;
@@ -560,17 +555,20 @@ function selection(ev) {
     sel.removeAllRanges();
     hidePopup();
   };
+  const tag = S.settings.tags.find(t => t.id === S.settings.defaultTag) || S.settings.tags[0];
+  const highlight = btn(T('高亮', 'Highlight'), () => commit(tag?.id || ''), 'quickHighlight');
+  if (tag) {
+    highlight.title = tagTitle(tag);
+    highlight.style.setProperty('--tag-color', tag.color);
+  }
+  const choose = T('选择标签', 'Choose tag');
+  const picker = select([['', choose], ...S.settings.tags.map(t => [t.id, tagTitle(t)])], '',
+    id => { if (id) commit(id); });
+  picker.setAttribute('aria-label', choose);
   popup(
     ev.clientX,
     ev.clientY + 8,
-    select(
-      [['', T('高亮…', 'Highlight…')], ...S.settings.tags.map((t) => [t.id, tagTitle(t)])],
-      '',
-      (id) => {
-        if (id) commit(id);
-      }
-    ),
-    btn(T('默认高亮', 'Highlight'), () => commit(S.settings.defaultTag)),
+    highlight, picker,
     btn(T('笔记', 'Note'), async () => {
       const note = await inputDialog(T('添加备注', 'Add note'), '', { multi: true });
       if (note !== null) commit(null, note);
@@ -639,7 +637,7 @@ $('viewer').addEventListener(
           )
         ),
         btn(T('问 AI', 'Ask AI'), () =>
-          hooks.quote({ kind: 'pin', anchors: [anchor], rotation: S.state.rotations[n] || 0 })
+          hooks.quote({ kind: 'region', anchors: [anchor], rotation: S.state.rotations[n] || 0 })
         )
       );
     };

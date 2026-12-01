@@ -29,7 +29,7 @@ const api = Object.fromEntries(
 );
 api.dropPDF = (file) => ipcRenderer.invoke('folio:drop', webUtils.getPathForFile(file));
 api.on = (event, callback) => {
-  if (!['open', 'closing', 'delta', 'menu'].includes(event)) throw Error('Unknown event');
+  if (!['open', 'closing', 'delta', 'menu', 'accent'].includes(event)) throw Error('Unknown event');
   ipcRenderer.on('folio:' + event, (_event, data) => callback(data));
 };
 contextBridge.exposeInMainWorld('folio', api);

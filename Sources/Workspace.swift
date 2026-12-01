@@ -30,12 +30,6 @@ struct Workspace: View {
                         }.frame(width: divider)
                     }
                     VStack(spacing: 0) {
-                        if r.showLeft {
-                            Text(verbatim: r.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                                .truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 13).frame(height: 28).clipped().help(r.title)
-                            Divider()
-                        }
                         if r.showFind { FindBar(r: r); Divider() }
                         PaperCanvas(pdf: pdf).id(ObjectIdentifier(pdf)).clipped()
                             .overlay(alignment: .bottom) {
@@ -308,22 +302,44 @@ struct SelectionBar: View {
             } else {
                 if r.hasText && r.region == nil {
                     if let id = r.highlightForSelection() { removeHighlight(id) }
-                    else { highlightPicker }
+                    else if let tag = r.prefs.tags.first(where: { $0.id == r.prefs.defaultTagID }) ?? r.prefs.tags.first {
+                        highlightPicker(defaultTag: tag)
+                    }
                 }
                 action(L("固定"), "pin") { panelChange { r.pin() } }
                 if r.region != nil {
                     action(L("复制图片"), "doc.on.doc", r.copyRegion)
-                } else {
-                    action(L("问 AI"), "text.bubble", r.askSelection).disabled(r.sending)
+                        .disabled(r.document?.allowsCopying != true)
                 }
+                action(L("问 AI"), "text.bubble", r.askSelection)
+                    .disabled(r.sending || r.document?.allowsCopying != true)
+                    .accessibilityIdentifier("selection.ask")
             }
         }.padding(4).fixedSize()
             .background(PaperStyle.surface, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(PaperStyle.line, lineWidth: 0.5))
             .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
     }
-    private var highlightPicker: some View {
-        action(L("高亮"), "highlighter") { palette.toggle() }
+    private func highlightPicker(defaultTag: SemanticTag) -> some View {
+        HStack(spacing: 0) {
+            Button { r.highlight(defaultTag) } label: {
+                HStack(spacing: 5) {
+                    Circle().fill(Color(nsColor: defaultTag.ink.color)).frame(width: 9, height: 9)
+                    Text(L("高亮")).font(.system(size: 12, weight: .medium))
+                }
+                .padding(.horizontal, 7).frame(height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(ReaderButtonStyle(radius: 5))
+            .help(bilingual("使用「\(defaultTag.displayName)」高亮", "Highlight with \(defaultTag.displayName)"))
+            .accessibilityIdentifier("selection.highlight")
+
+            Button { palette.toggle() } label: {
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary).frame(width: 22, height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(ReaderButtonStyle(radius: 5))
+            .accessibilityLabel(bilingual("选择高亮标签", "Choose highlight tag"))
+            .help(bilingual("选择高亮标签", "Choose highlight tag"))
             .popover(isPresented: $palette) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(r.prefs.tags) { tag in
@@ -340,6 +356,7 @@ struct SelectionBar: View {
                     }
                 }.padding(8).frame(minWidth: 135)
             }
+        }
     }
     private func removeHighlight(_ id: UUID) -> some View {
         action(L("取消高亮"), "eraser") { r.cancelHighlight(id) }

@@ -140,15 +140,22 @@ final class PaperView: PDFView {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if reader?.regionMode == true, !isHidden, frame.contains(point) { return self }
-        return super.hitTest(point)
+        let hit = super.hitTest(point)
+        if reader?.regionMode == true, let hit, let clip = documentView?.enclosingScrollView?.contentView,
+           hit === clip || hit.isDescendant(of: clip) { return self }
+        return hit
     }
     func readingCursor(for area: PDFAreaOfInterest) -> NSCursor {
         if reader?.regionMode == true { return .crosshair }
         if (window as? ReaderWindow)?.selectingTextIn === self { return .iBeam }
         return area.contains(.textArea) || area.contains(.textFieldArea) ? .iBeam : .arrow
     }
-    override func setCursorFor(_ area: PDFAreaOfInterest) { readingCursor(for: area).set() }
+    override func setCursorFor(_ area: PDFAreaOfInterest) {
+        // PDFKit can refresh tracking areas during a scroll, including over the native thumb.
+        if let window = window as? ReaderWindow, window.selectingTextIn !== self, window.pointerIsOverScroller(in: self) {
+            NSCursor.arrow.set()
+        } else { readingCursor(for: area).set() }
+    }
     func focusHighlight(for event: NSEvent) {
         guard let reader else { return }
         let point = convert(event.locationInWindow, from: nil)
@@ -163,7 +170,9 @@ final class PaperView: PDFView {
     }
     override func resetCursorRects() {
         super.resetCursorRects()
-        if reader?.regionMode == true { addCursorRect(visibleRect, cursor: .crosshair) }
+        if reader?.regionMode == true, let clip = documentView?.enclosingScrollView?.contentView {
+            addCursorRect(convert(clip.visibleRect, from: clip).intersection(visibleRect), cursor: .crosshair)
+        }
     }
     override func mouseDown(with event: NSEvent) {
         guard reader?.regionMode == true else { super.mouseDown(with: event); return }

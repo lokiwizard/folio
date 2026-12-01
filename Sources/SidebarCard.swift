@@ -55,6 +55,10 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
     let scale: Double
     let setScale: (Double) -> Void
     let toggle: () -> Void
+    let page: Int?
+    let goToPage: () -> Void
+    let memoTitle: String
+    let editMemo: () -> Void
     @ObservedObject var drag: CardDrag
     let commit: (CardReference, CardReference, Bool) -> Bool
     @ViewBuilder let heading: () -> Heading
@@ -64,12 +68,35 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
     @State private var renaming = false
     @State private var hovered = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private enum Control { case memo, options, disclosure }
+    @FocusState private var focused: Control?
+
+    private var showsActions: Bool { hovered || voiceOver || focused != nil }
+
+    @ViewBuilder private var pageLink: some View {
+        if let page {
+            Button(action: goToPage) {
+                HStack(spacing: 3) {
+                    Text(pageName(page)).monospacedDigit()
+                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
+                        .accessibilityHidden(true)
+                }.font(.system(size: 13, weight: .medium)).fixedSize().padding(.vertical, 2)
+            }.buttonStyle(ReaderButtonStyle()).foregroundStyle(PaperStyle.accent)
+                .accessibilityIdentifier("folio.card.page." + reference.id.uuidString)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 heading()
                 Spacer(minLength: 0)
+                if collapsed { pageLink }
+                Button(action: editMemo) {
+                    Image(systemName: "pencil").opacity(showsActions ? 1 : 0)
+                        .frame(width: 24, height: 26)
+                }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary)
+                    .focused($focused, equals: .memo).accessibilityLabel(memoTitle).help(memoTitle)
                 Menu {
                     Button(L("重命名")) { renaming = true }
                     Menu(L("卡片缩放")) {
@@ -82,13 +109,22 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
                     }
                     Divider()
                     actions()
-                } label: { Image(systemName: "ellipsis").frame(width: 24, height: 26) }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 24, height: 26)
+                }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("卡片选项")).help(L("卡片选项"))
-                    .opacity(hovered || voiceOver ? 1 : 0.28)
+                    .focused($focused, equals: .options)
+                    .opacity(showsActions ? 1 : 0)
                 GlyphButton(symbol: collapsed ? "chevron.right" : "chevron.down",
                             title: collapsed ? L("展开") : L("折叠"), action: toggle)
+                    .focused($focused, equals: .disclosure)
             }.padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 3)
-            if !collapsed { content() }
+            if !collapsed {
+                content()
+                if page != nil {
+                    pageLink.padding(.horizontal, 13).padding(.bottom, 9)
+                }
+            }
         }
         .background {
             let shape = RoundedRectangle(cornerRadius: 10)

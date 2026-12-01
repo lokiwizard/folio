@@ -7,6 +7,7 @@ const {
   nativeImage,
   safeStorage,
   nativeTheme,
+  systemPreferences,
   shell,
   protocol,
   net,
@@ -216,7 +217,8 @@ else {
         ready = true;
         if (pendingFile) send('open', true);
       });
-      handle('init', cleanSettings);
+      handle('init', () => ({ ...cleanSettings(), accent: systemPreferences.getAccentColor() }));
+      systemPreferences.on('accent-color-changed', (_event, color) => send('accent', color));
       handle('copiedFiles', require('./clipboard.cjs').copiedFiles);
       handle('open', async (fromLaunch) => {
         if (fromLaunch) {
