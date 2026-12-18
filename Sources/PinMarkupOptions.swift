@@ -80,7 +80,7 @@ struct PinMarkupOptions: View {
                     .help(bilingual("删除选中的标注（Delete）", "Delete selected annotation (Delete)")).hoverHighlight()
                     .accessibilityIdentifier("pin.markup.delete")
             }
-        }.font(.system(size: 13)).controlSize(.regular).padding(.horizontal, 9).frame(height: 35)
+        }.font(uiFont(13)).controlSize(.regular).padding(.horizontal, 9).frame(height: 35)
             .background { OptionsArea(controls: controls).allowsHitTesting(false).accessibilityHidden(true) }
             .background(PaperStyle.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
     }

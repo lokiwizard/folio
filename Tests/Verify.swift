@@ -336,6 +336,12 @@ enum Verify {
         guard window.makeFirstResponder(input), window.firstResponder === input else { throw ReaderError("问答输入框未取得焦点") }
         let board = r.imagePasteboard
         func paste() throws {
+            // Importing a PDF can outlive a window activation. Never dispatch a
+            // responder-chain action unless this editor still owns the selection.
+            try focusForInput(window)
+            guard window.firstResponder === input, input.window === window else {
+                throw ReaderError("导入附件后问答输入框失去焦点")
+            }
             guard NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) else { throw ReaderError("粘贴未送达编辑器") }
         }
         func settle() throws {
@@ -396,6 +402,9 @@ enum Verify {
                   "有效的分隔行到达后才把纯文本回答交给表格排版")
         try check(MathAnswer.nativeEmphasis("**方法** | 指标\n---|---") == nil,
                   "含加粗的表格使用完整的回答排版")
+        try check(MathAnswer.containsMarkup("```python\nprint(1)\n```") && MathAnswer.containsMarkup("~~~\nx\n~~~")
+                  && MathAnswer.nativeEmphasis("**代码**\n```\nvalue = 3\n```") == nil,
+                  "纯代码及混排回复均使用代码块排版")
         let page = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/Math/answer.html")
         var height: CGFloat = 0
         let view = NSHostingView(rootView: MathSurface(page: page, text: #"**行内 $x^2$**，**重点**，独立公式 \[\frac{a}{b}\]，代码 `$x$`，未完成 \(y"#,
@@ -585,7 +594,15 @@ enum Verify {
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
         first.mouseDown(with: event(.leftMouseDown, from))
-        first.mouseDragged(with: event(.leftMouseDragged, to))
+        var readerUpdates = 0
+        let regionObserver = r.objectWillChange.sink { readerUpdates += 1 }
+        for step in 1...60 {
+            let fraction = CGFloat(step) / 60
+            let point = CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
+            first.mouseDragged(with: event(.leftMouseDragged, point))
+        }
+        regionObserver.cancel()
+        try check(readerUpdates == 0 && r.region != nil, "连续框选只刷新选区，避免每帧刷新整个阅读器")
         first.mouseUp(with: event(.leftMouseUp, to))
         try check(r.region?.page == 0 && r.region!.rect.intersects(rect.rect), "框选坐标转换")
         guard let region = r.region else { throw ReaderError("没有框选图表") }
@@ -1089,6 +1106,57 @@ enum Verify {
         try checkAnswer("answer.querySelector('h3')?.textContent === '网络输入与输出' && !!answer.querySelector('math') && answer.querySelector('strong')?.textContent === '预测值'",
                          "补全三级标题时保留公式、加粗和标题后的正文")
 
+        let code = "def score(x):\n    # $x$ **literal**\n    return x ** 2"
+        r.partialAnswer = "```python\n" + code
+        let codeView = try checkAnswer("""
+            answer.querySelector('.code-header span')?.textContent === 'Python' &&
+            answer.querySelector('pre code .keyword')?.textContent === 'def' &&
+            answer.querySelector('pre code')?.textContent.endsWith('    return x ** 2') &&
+            !answer.querySelector('math, strong') && !answer.textContent.includes('```')
+            """, "流式代码无需等待结束标记即可显示，缩进及标点保持原样")
+        r.partialAnswer += "\n```"
+        try checkAnswer("answer.querySelectorAll('pre').length === 1 && getComputedStyle(answer.querySelector('pre')).whiteSpace === 'pre'",
+                        "纯代码回答闭合后使用独立的等宽代码块")
+        guard r.imagePasteboard.name != NSPasteboard.general.name else { throw ReaderError("需要独立测试剪贴板") }
+        try focusForInput(window)
+        let center: [Double] = try awaitResult {
+            let result = try await codeView.evaluateJavaScript("""
+                (() => { const b = answer.querySelector('.copy-code').getBoundingClientRect();
+                         return [b.x + b.width / 2, b.y + b.height / 2]; })()
+                """)
+            guard let coords = result as? [Double], coords.count == 2 else { throw ReaderError("无法定位复制按钮") }
+            return coords
+        }
+        let local = CGPoint(x: center[0], y: codeView.isFlipped ? center[1] : codeView.bounds.height - center[1])
+        click(window, at: codeView.convert(local, to: nil))
+        let copied = r.language == .chinese ? "已复制" : "Copied"
+        try checkAnswer("answer.querySelector('.copy-code')?.textContent === '\(copied)'", "点击代码复制按钮显示完成反馈")
+        try check(r.imagePasteboard.string(forType: .string) == code, "剪贴板保留代码缩进，不含语言标签和包裹标记")
+        let longLine = String(repeating: "value, ", count: 28)
+        r.partialAnswer = "~~~js\r\nconst list = [\(longLine)];\r\n~~~\r\n````html\n<img src=x>\n```\n````\n使用 `list` 和 $x$。"
+        try checkAnswer("""
+            (() => {
+                const blocks = answer.querySelectorAll('pre');
+                if (blocks.length !== 2) return false;
+                blocks[0].scrollLeft = 40;
+                return blocks[0].scrollLeft > 0 && answer.scrollWidth <= answer.clientWidth + 1 &&
+                       blocks[1].textContent === '<img src=x>\\n```' && !answer.querySelector('img') &&
+                       answer.querySelector('#answer > code')?.textContent === 'list' && !!answer.querySelector('math');
+            })()
+            """, "多段代码兼容波浪线、不同长度围栏和换行，HTML 原样显示，长行独立滚动")
+        r.partialAnswer += "继续"
+        try checkAnswer("answer.textContent.endsWith('继续') && answer.querySelector('pre')?.scrollLeft > 0",
+                        "继续输出时保留代码横向阅读位置")
+        try checkAnswer("""
+            (() => {
+                const wrap = answer.querySelector('.wrap-code'), pre = answer.querySelector('pre');
+                if (!wrap || !pre) return false;
+                const text = pre.textContent;
+                if (wrap.getAttribute('aria-pressed') === 'false') wrap.click();
+                return pre.scrollWidth <= pre.clientWidth + 1 && pre.textContent === text;
+            })()
+            """, "窄栏换行只改变显示，保留源代码")
+
         let header = "| 方法 | 指标 | 备注 |\n| :--- | :---: | ---: |"
         r.partialAnswer = header
         try checkAnswer("answer.querySelectorAll('th[scope=col]').length === 3 && answer.querySelector('tbody').rows.length === 0",
@@ -1101,6 +1169,17 @@ enum Verify {
             """, "新增行保留单元格里的公式、粗体、竖线和列对齐")
 
         let stored = "\\### **网络输入与输出**" + "\n```md\n### 原样显示\n```\n正文里的 ### 也保留"
+        let codeOnly = PaperChat(messages: [ChatLine(role: "assistant", text: "```\ndef score(x):\n    return x * x\n```")])
+        r.openChat(try JSONDecoder().decode(PaperChat.self, from: JSONEncoder().encode(codeOnly)))
+        try checkAnswer("answer.querySelector('pre code')?.textContent.startsWith('def score(x):') && !answer.textContent.includes('```')",
+                        "重开纯代码历史消息时仍保留独立代码块")
+        let previousLanguage = r.language, previousScale = r.uiScale
+        let other: InterfaceLanguage = previousLanguage == .chinese ? .english : .chinese
+        let copyLabel = other == .chinese ? "复制" : "Copy"
+        r.switchLanguage(other); r.setUIScale(1.25)
+        try checkAnswer("answer.querySelector('.copy-code')?.textContent === '\(copyLabel)' && parseFloat(getComputedStyle(answer).fontSize) > 19",
+                        "已打开的代码块随语言和界面字号更新")
+        r.switchLanguage(previousLanguage); r.setUIScale(previousScale)
         let session = PaperChat(messages: [ChatLine(role: "user", text: "结构"), ChatLine(role: "assistant", text: stored)])
         r.openChat(try JSONDecoder().decode(PaperChat.self, from: JSONEncoder().encode(session)))
         try checkAnswer("""
@@ -1323,6 +1402,91 @@ enum Verify {
         try check(abs(rightWidth() - narrowWidth - 22) <= 1 && paper.bounds.width >= 410 && window.frame == narrowFrame,
                   "窄窗口切为三栏后仍可拖宽右栏，正文保持可读")
     }
+    static func testHighlightPickerCursor(_ r: Reader, _ paper: PaperView) throws {
+        guard let bar = paper.selectionBar, let window = bar.window, let screen = NSScreen.screens.first,
+              let previous = CGEvent(source: nil)?.location, !r.prefs.tags.isEmpty else {
+            throw ReaderError("没有可交互的高亮浮条")
+        }
+        defer { CGWarpMouseCursorPosition(previous) }
+        func hover(_ target: NSWindow, _ point: CGPoint, _ name: String) throws {
+            let p = target.convertPoint(toScreen: point)
+            guard CGWarpMouseCursorPosition(CGPoint(x: p.x, y: screen.frame.maxY - p.y)) == .success,
+                  let move = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
+                      context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else {
+                throw ReaderError("无法将指针移至" + name)
+            }
+            target.sendEvent(move)
+            pause(0.04)
+            try check(NSCursor.current == .arrow, name + "使用箭头指针")
+            // A late PDFKit update used to replace the pointer over the picker.
+            paper.setCursorFor(.textArea)
+            try check(NSCursor.current == .arrow, name + "不被底层 PDF 文字光标覆盖")
+        }
+        let label = L("高亮") as NSString
+        let font = NSFont.systemFont(ofSize: 12 * UIMetrics.scale, weight: .medium)
+        let paddingAndSwatch: CGFloat = 4 + 2 * 7 + 9 + 5
+        let chevronX = paddingAndSwatch + label.size(withAttributes: [.font: font]).width + 11
+        let button = bar.convert(CGPoint(x: chevronX, y: bar.bounds.midY), to: nil)
+        NSCursor.iBeam.set()
+        try hover(window, button, "高亮下拉按钮")
+        click(window, at: button)
+        let deadline = Date().addingTimeInterval(2)
+        while paper.highlightPalette?.window?.isVisible != true && Date() < deadline { pause(0.02) }
+        guard let palette = paper.highlightPalette, let popover = palette.window, popover.isVisible else {
+            throw ReaderError("高亮颜色面板未打开")
+        }
+        let index = r.prefs.tags.count / 2
+        let tag = r.prefs.tags[index]
+        let row = (palette.bounds.height - 16 + 4) / CGFloat(r.prefs.tags.count)
+        let offset = 8 + row * (CGFloat(index) + 0.5) - 2
+        let y = palette.isFlipped ? offset : palette.bounds.height - offset
+        try hover(popover, palette.convert(CGPoint(x: palette.bounds.midX, y: y), to: nil), "高亮标签名称")
+        let point = palette.convert(CGPoint(x: 20, y: y), to: nil)
+        try hover(popover, point, "高亮色块")
+        let oldPanel = r.panel
+        let ids = Set(r.state.excerpts.map(\.id))
+        let selection = paper.currentSelection?.copy() as? PDFSelection
+        click(popover, at: point)
+        guard let added = r.state.excerpts.first(where: { !ids.contains($0.id) && $0.sourceHighlight == nil }) else {
+            throw ReaderError("点击颜色未产生新批注")
+        }
+        try check(added.tag == tag.id && r.selectionFrame == nil, "点选颜色生成对应批注并收起浮条")
+        r.cancelHighlight(added.id)
+        r.dismissCardDeletion()
+        paper.setCurrentSelection(selection, animate: false)
+        pause(0.2)
+        try clickSelectionBar(r, window) { _ in chevronX }
+        guard let list = paper.highlightPalette, let popup = list.window else { throw ReaderError("未重新打开标签列表") }
+        let listRect = list.convert(list.bounds, to: nil)
+        click(popup, at: CGPoint(x: listRect.midX, y: listRect.minY - 19))
+        pause(0.25)
+        guard let sheet = window.attachedSheet, let content = sheet.contentView,
+              let editor = sheet.firstResponder as? NSTextView else { throw ReaderError("无法从选区创建语义标签") }
+        editor.insertText("算法步骤", replacementRange: editor.selectedRange())
+        click(sheet, at: CGPoint(x: 41, y: content.bounds.height - 147))
+        click(sheet, at: CGPoint(x: content.bounds.width - 57, y: 31))
+        pause(0.25)
+        guard let fresh = r.prefs.tags.last, let mark = r.state.excerpts.first(where: { $0.tag == fresh.id }) else {
+            throw ReaderError("新建标签未应用到选中原文")
+        }
+        try check(fresh.name == "算法步骤" && PinColor(fresh.color) == HighlightSwatch.all[6].id,
+                  "从选区选择扩展色并创建标签，直接高亮原文")
+        let custom = PinColor(rgb: 0x336799)
+        var changed = fresh
+        changed.setColor(custom)
+        let revision = r.thumbnailMarksRevision
+        r.updateTag(changed)
+        guard let firstLine = mark.lines.first else { throw ReaderError("新标签缺少高亮坐标") }
+        let page = paper.document?.safePage(firstLine.page)
+        try check(page?.annotations.contains(where: { $0.type == "Highlight" && PinColor($0.color) == custom }) == true &&
+                  r.thumbnailMarksRevision > revision && Reader(store: r.store).prefs.tags.last?.customColor == custom,
+                  "自选颜色更新正文和缩略图，并在重启后保留")
+        r.cancelHighlight(mark.id)
+        r.dismissCardDeletion()
+        r.deleteTag(fresh.id)
+        r.panel = oldPanel
+    }
     static func testTextCursor(_ r: Reader, _ window: NSWindow) throws {
         guard let paper = r.pdf, let page = r.document?.page(at: 0) else { throw ReaderError("缺少光标测试页") }
         let oldZoom = r.state.zoom, oldScale = r.state.scale
@@ -1362,7 +1526,10 @@ enum Verify {
         try check(sawTextCursor, "拖选正文时保持工字形指针")
         try check(r.selectionFrame != nil && (window as? ReaderWindow)?.selectingTextIn == nil,
                   "原生拖选松手后立即恢复选区工具栏，无需再移动鼠标")
+        try testHighlightPickerCursor(r, paper)
         paper.clearSelection()
+        window.sendEvent(event(.mouseMoved, first))
+        try check(NSCursor.current == .iBeam, "关闭颜色面板后回到 PDF 原文恢复工字形指针")
         window.sendEvent(event(.mouseMoved, margin))
         try check(NSCursor.current == .arrow, "指针离开文字进入页边留白时恢复箭头")
         r.setRegionMode(true)
@@ -1506,23 +1673,32 @@ enum Verify {
                   stored.messages[0].forDisplay.createdAt == nil, "问答时间随历史保存，兼容没有时间戳的旧记录")
         r.openChat(stored); r.panel = .chat; pause(0.45); paint(window)
         guard let marker = (window as? ReaderWindow)?.transcriptMarker, let scroll = marker.enclosingScrollView else { throw ReaderError("未找到时间线旁的对话视口") }
-        func jump(_ index: Int) throws -> CGFloat {
+        func jump(_ index: Int, in thread: PaperChat = stored, using viewport: NSScrollView = scroll,
+                  offset: CGFloat = 0) throws -> CGFloat {
             try focusForInput(window)
-            let frame = scroll.convert(scroll.bounds, to: nil)
-            click(window, at: CGPoint(x: frame.maxX + 12, y: frame.maxY - 21 - CGFloat(index) * 24))
-            pause(0.18); paint(window)
+            let turns = thread.messages.filter { $0.role == "user" }
+            guard turns.indices.contains(index), let doc = viewport.documentView,
+                  let current = (window as? ReaderWindow)?.transcriptMarker,
+                  current.enclosingScrollView === viewport else { throw ReaderError("没有可跳转的目标提问") }
+            let frame = viewport.convert(viewport.bounds, to: nil)
+            click(window, at: CGPoint(x: frame.maxX + 12, y: frame.maxY - 21 - CGFloat(index) * 24 + offset))
             func selectedRow(in node: NSView) -> ChatJumpAnchor.AnchorView? {
-                if let row = node as? ChatJumpAnchor.AnchorView, row.target == messages[index * 2].id { return row }
+                if let row = node as? ChatJumpAnchor.AnchorView, row.target == turns[index].id { return row }
                 return node.subviews.lazy.compactMap(selectedRow).first
             }
-            guard let doc = scroll.documentView, let row = selectedRow(in: doc) else {
-                throw ReaderError("时间线未定位到第 \(index + 1) 个问题")
+            // A lazy transcript revises its estimated height as distant rows appear.
+            // Check the actual question's identity and alignment, not the scroll delta.
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline && (current.awaitingJump != nil || selectedRow(in: doc) == nil) {
+                pause(0.02); paint(window)
             }
-            let clip = scroll.contentView, rect = doc.convert(row.bounds, from: row)
+            pause(0.18); paint(window)
+            guard let row = selectedRow(in: doc) else { throw ReaderError("时间线未定位到第 \(index + 1) 个问题") }
+            let clip = viewport.contentView, rect = doc.convert(row.bounds, from: row)
             var goal = clip.bounds
             goal.origin.y = doc.isFlipped ? rect.minY - 10 : rect.maxY - goal.height + 10
             let expected = clip.constrainBoundsRect(goal).minY
-            try check(abs(clip.bounds.minY - expected) < 4 && marker.awaitingJump == nil, "时间线跳转后显示选中问题",
+            try check(abs(clip.bounds.minY - expected) < 4 && current.awaitingJump == nil, "时间线跳转后显示选中问题",
                       details: "index=\(index), expected=\(expected), actual=\(clip.bounds.minY)")
             return clip.bounds.minY
         }
@@ -1564,10 +1740,8 @@ enum Verify {
         try check(rail.contentView.bounds.width >= 24, "常显系统滚动条时保留圆点的完整点击宽度")
         try check(railOffset > 30 && abs(prior - longScroll.contentView.bounds.minY) < 3, "长时间线可独立滚动查找更晚的提问")
         let index = Int((railOffset + scrollFrame.height * 0.7) / 24)
-        click(window, at: CGPoint(x: onRail.x, y: scrollFrame.maxY - 21 - CGFloat(index) * 24 + railOffset))
-        pause(0.2)
-        try check(CGFloat(index) * 24 > scrollFrame.height && longScroll.contentView.bounds.minY < prior - 100 &&
-                  longMarker.awaitingJump == nil, "滚动时间线后仍可跳到原先不可见的提问")
+        try check(CGFloat(index) * 24 > scrollFrame.height, "目标时间点起初在可见区域外")
+        _ = try jump(index, in: longSession, using: longScroll, offset: railOffset)
     }
     static func testPreferences(_ r: Reader, _ window: NSWindow, _ work: URL) throws {
         let oldMode = r.appearance, oldLanguage = r.language, oldTab = r.settingsTab
@@ -2185,10 +2359,10 @@ enum Verify {
                     menu.performActionForItem(at: menu.index(of: item))
                 }
             }
-            send(.mouseMoved, menuPoint)
-            paint(window)
-            send(.leftMouseDown, menuPoint)
-            send(.leftMouseUp, menuPoint)
+            // A fast click can reach the window before SwiftUI has painted the hover state.
+            for kind in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                window.sendEvent(mouse(kind, menuPoint))
+            }
             pause(0.35)
             NotificationCenter.default.removeObserver(menuWatch)
         }
@@ -2592,6 +2766,12 @@ enum Verify {
     }
     static func testPresetColors(_ tags: [SemanticTag], _ work: URL) throws {
         try check(tags.count == 5 && Set(tags.map(\.ink)).count == 5, "五个预置高亮标签各有一种颜色")
+        let swatches = Set(HighlightSwatch.all.map(\.id))
+        try check(swatches.count == 18 && tags.allSatisfy { tag in PinColor(tag.color).map(swatches.contains) == true },
+                  "语义高亮提供 18 个不同预设色并覆盖所有旧颜色")
+        try check(swatches.allSatisfy { PinColor(hex: $0.hex) == $0 } && PinColor(hex: " 43b594 ")?.hex == "#43B594"
+                  && ["#FFF", "##112233", "123xyz", "#12345678", "+12345"].allSatisfy { PinColor(hex: $0) == nil },
+                  "支持粘贴六位色值并拒绝无效输入")
         let store = LocalStore(root: work.appendingPathComponent("legacy-palette"))
         var legacy = Preferences()
         let question = SemanticTag(name: "疑问", ink: .rose, preset: "疑问")
@@ -2608,6 +2788,9 @@ enum Verify {
         edited.ink = .rose
         upgraded.updateTag(edited)
         try check(Reader(store: store).prefs.tags.first?.ink == .rose, "手动改回的高亮颜色在重启后保留")
+        edited.setColor(PinColor(rgb: 0x4E9B88))
+        edited.setColor(HighlightSwatch.all[0].id)
+        try check(edited.customColor == nil && edited.ink == .rose, "自选颜色可以切回原来的预置色")
     }
     static func clickLine(_ line: Anchor, _ r: Reader, _ window: NSWindow) throws {
         guard let paper = r.pdf, let page = r.document?.safePage(line.page) else { throw ReaderError("缺少高亮测试页") }

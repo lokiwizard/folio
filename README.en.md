@@ -8,9 +8,9 @@ Tired of flipping back ten pages to check an architecture diagram while reading 
 
 **Folio** is built from the ground up for deep paper reading—pin figures right beside the text, organize thoughts with semantic tags, drag quotes and diagrams straight into AI, and export structured Markdown notes the moment you close the PDF.
 
-**v1.1.1** · Native Apple Silicon · macOS 14 or later · English & Simplified Chinese · 3.32 MiB
+**v1.1.2** · Native Apple Silicon · macOS 14 or later · English & Simplified Chinese · 3.40 MiB
 
-[Download for Mac](https://github.com/lokiwizard/folio/releases/download/v1.1.1/Folio-arm64.zip) · [Watch the 19-second demo](docs/media/folio-ip-adapter.mp4) · [English subtitles (SRT)](docs/media/folio-ip-adapter.en.srt) · [Browse exported notes sample](docs/examples/ip-adapter/notes.en.md)
+[Download for Mac](https://github.com/lokiwizard/folio/releases/download/v1.1.2/Folio-arm64.zip) · [Watch the 19-second demo](docs/media/folio-ip-adapter.mp4) · [English subtitles (SRT)](docs/media/folio-ip-adapter.en.srt) · [Browse exported notes sample](docs/examples/ip-adapter/notes.en.md)
 
 [![Play the Folio demo: pin a figure, drag it into Ask AI, and draw on the diagram](docs/media/en/folio-film-cover.webp)](docs/media/folio-ip-adapter.mp4)
 
@@ -74,7 +74,7 @@ Folio also includes **lossless page extraction** (custom page ordering and passw
 
 ## Install and open a paper
 
-1. Download and unzip [Folio-arm64.zip](https://github.com/lokiwizard/folio/releases/download/v1.1.1/Folio-arm64.zip). If you build from source, the app is in `dist/Folio.app`.
+1. Download and unzip [Folio-arm64.zip](https://github.com/lokiwizard/folio/releases/download/v1.1.2/Folio-arm64.zip). If you build from source, the app is in `dist/Folio.app`.
 2. Drag `Folio.app` into **Applications** in Finder and open it. Quit any earlier version before updating. If your older copy has a Chinese filename, rename it to `Folio.app` before replacing it. Your settings and reading history carry over.
 3. Press **⌘O** or drop a PDF into the window. Reopen it later from **Recently opened**. For an encrypted PDF, enter the document password when prompted.
 
@@ -96,7 +96,7 @@ Reading, annotation, math rendering (KaTeX), and page extraction (qpdf) work com
 | Search and select | **⌘F** searches the PDF text layer. Drag across text and click **Highlight** to use the default tag, or click the adjacent arrow to choose another tag. Use the rectangle tool for figures, equations, or a scanned page. |
 | Find an annotation | In **Marks**, search by passage, card name, or comment, or filter by tag. Click a page number to revisit the passage, **Show full text** to expand it, or hover over the card and click the pencil to add a comment. Click an existing comment to edit it. |
 | Remove a highlight | Click the marked passage and choose **Remove highlight**. Deleting its sidebar card also clears the mark on the page. **Undo** restores the highlight, tag, and comment together. |
-| Read existing highlights | Standard highlights made in other PDF readers enter the default category. You can retag, comment on, or delete them. The built-in **Limitation**, **Question**, **Contribution**, **Writing reference**, and **Default** tags have distinct colors. Adjust them in **Settings → Semantic highlights**. |
+| Read existing highlights | Standard highlights made in other PDF readers enter the default category. You can retag, comment on, or delete them. The built-in **Limitation**, **Question**, **Contribution**, **Writing reference**, and **Default** tags have distinct colors. In **Settings → Semantic highlights**, click a tag’s color to choose one of 18 presets, use the color picker, or paste a six-digit hex value. To create a tag while reading, select text and choose **New tag…** from the Highlight menu. |
 | Set up the workspace | With the left sidebar closed, drag the right divider as far as the center for an even split. Folio remembers the two-pane proportion and the three-pane sidebar width independently. **Settings → Appearance** controls light, dark, or system appearance and glass strength. Use the globe on the library screen or the reader’s More menu to switch languages. |
 
 ### Work with figure cards
@@ -124,7 +124,7 @@ Folio supports OpenAI, Anthropic, Google Gemini, DeepSeek, Alibaba Cloud, Moonsh
 | One or more cards | Drag cards onto the collapsed capsule or open composer. A compact preview shows the drop position. A mark contributes its source text, and a figure contributes its original crop, with title and page. Figure questions require a model that accepts images. |
 | Other files | Click the paperclip, drag files from Finder, or press ⌘V in the question field to paste a screenshot or copied files. Attach images, PDFs, plain text, Markdown, CSV, or JSON. Folio extracts PDF text and sends pages without text as images. Remove individual attachments or preview the outgoing message with the eye button. |
 
-The composer can be moved or collapsed. Preview the destination and content before sending. Replies stream into the right sidebar with bold text and LaTeX rendering. Stop generation whenever you like, scroll back while it runs, or click a point on the timeline to jump to a turn. Each paper has its own history. Use **+** to start a chat, the history menu to switch, the trash button to delete a conversation, or the question’s context menu to delete a single exchange.
+The composer can be moved or collapsed. Preview the destination and content before sending. Replies stream into the right sidebar with bold text, tables, LaTeX math, and code blocks. Use **Wrap** for long lines or **Copy** to copy the code with its indentation intact. Stop generation whenever you like, scroll back while it runs, or click a point on the timeline to jump to a turn. Each paper has its own history. Use **New chat** to start a conversation and **History** to switch or delete chats. Right-click a question to delete a single exchange.
 
 </details>
 

@@ -4,6 +4,9 @@ import WebKit
 struct MathAnswer: View {
     let text: String
     var streaming = false
+    var pasteboard: NSPasteboard = .general
+    var language = UIStrings.language
+    var fontSize = 15.5 * UIMetrics.scale
 
     static let page = Bundle.main.url(forResource: "answer", withExtension: "html", subdirectory: "Math")
     // Some providers escape the first hash in a Markdown heading.
@@ -15,8 +18,11 @@ struct MathAnswer: View {
         text.contains("|") && text.range(of: #"(?m)^(?=[^\r\n]*\|)[^\r\n]+\r?\n {0,3}\|?[ \t]*:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*[ \t]*\|?[ \t]*\r?$"#, options: .regularExpression) != nil
     }
 
+    private static func hasCode(_ text: String) -> Bool {
+        text.contains("`") || text.contains("~~~")
+    }
     static func containsMarkup(_ text: String) -> Bool {
-        hasHeading(text) || text.contains("**") || text.contains("__") || mayContainFormula(text) || hasTable(text)
+        hasCode(text) || hasHeading(text) || text.contains("**") || text.contains("__") || mayContainFormula(text) || hasTable(text)
     }
     static func mayContainFormula(_ text: String) -> Bool {
         if text.contains(#"\("#) || text.contains(#"\["#) { return true }
@@ -25,7 +31,7 @@ struct MathAnswer: View {
     }
 
     static func nativeEmphasis(_ text: String) -> AttributedString? {
-        guard text.contains("**") || text.contains("__"),
+        guard !hasCode(text), text.contains("**") || text.contains("__"),
               !text.contains("$"), !text.contains(#"\("#), !text.contains(#"\["#), !hasHeading(text), !hasTable(text),
               let rich = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return nil }
         let visible = String(rich.characters)
@@ -36,7 +42,7 @@ struct MathAnswer: View {
         if !streaming, let rich = Self.nativeEmphasis(text) {
             Text(rich).textSelection(.enabled).font(InspectorType.reading).lineSpacing(4)
         } else if let page = Self.page, Self.containsMarkup(text) {
-            TypesetAnswer(page: page, text: text)
+            TypesetAnswer(page: page, text: text, pasteboard: pasteboard, language: language, fontSize: fontSize)
         } else {
             Text(verbatim: text).textSelection(.enabled).font(InspectorType.reading).lineSpacing(4)
         }
@@ -46,12 +52,16 @@ struct MathAnswer: View {
 private struct TypesetAnswer: View {
     let page: URL
     let text: String
+    let pasteboard: NSPasteboard
+    let language: InterfaceLanguage
+    let fontSize: CGFloat
     @Environment(\.colorScheme) private var scheme
     @State private var height: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            MathSurface(page: page, text: text, dark: scheme == .dark, height: $height)
+            MathSurface(page: page, text: text, dark: scheme == .dark, height: $height, pasteboard: pasteboard,
+                        language: language, answerSize: fontSize)
                 .frame(maxWidth: .infinity).frame(height: max(1, height))
             if height == 0 {
                 Text(verbatim: text).textSelection(.enabled).font(InspectorType.reading).lineSpacing(4)
@@ -61,23 +71,30 @@ private struct TypesetAnswer: View {
     }
 }
 
+private final class AnswerWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 struct MathSurface: NSViewRepresentable {
     let page: URL
     let text: String
     let dark: Bool
     @Binding var height: CGFloat
     var passageSize: CGFloat = 0
+    var pasteboard: NSPasteboard = .general
+    var language = UIStrings.language
+    var answerSize = 15.5 * UIMetrics.scale
     static let passageIdentifier = NSUserInterfaceItemIdentifier("folio.annotation.formula")
 
     // All formula views display bundled, offline resources in the same ephemeral store.
     private static let formulaStore = WKWebsiteDataStore.nonPersistent()
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height, pasteboard: pasteboard) }
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = Self.formulaStore
         config.userContentController.add(context.coordinator, name: "answerHeight")
-        let view = WKWebView(frame: .zero, configuration: config)
-        if passageSize > 0 { view.identifier = Self.passageIdentifier }
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "copyCode")
+        let view = AnswerWebView(frame: .zero, configuration: config)
         view.setValue(false, forKey: "drawsBackground")
         view.navigationDelegate = context.coordinator
         view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
@@ -87,26 +104,46 @@ struct MathSurface: NSViewRepresentable {
         let state = context.coordinator
         state.source = text
         state.dark = dark
-        state.passageSize = passageSize
+        // SwiftUI can reuse a WebKit view across answer and verbatim passage updates.
+        state.passage = passageSize > 0
+        view.identifier = state.passage ? Self.passageIdentifier : nil
+        state.size = passageSize > 0 ? passageSize : answerSize
+        state.language = language
         state.update(view)
     }
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "answerHeight")
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "copyCode", contentWorld: .page)
         view.navigationDelegate = nil
     }
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
         var source = ""
         var dark = false
-        var passageSize: CGFloat = 0
+        var passage = false
+        var size: CGFloat = 0
+        var language = UIStrings.language
+        private var renderedLanguage: InterfaceLanguage?
         private var rendered: String?
         private var renderedDark = false
+        private var renderedPassage = false
         private var renderedSize: CGFloat = 0
         private var ready = false
         private var inFlight = false
         private var hasContent = false
         private let height: Binding<CGFloat>
-        init(height: Binding<CGFloat>) { self.height = height }
+        private let pasteboard: NSPasteboard
+        init(height: Binding<CGFloat>, pasteboard: NSPasteboard) {
+            self.height = height
+            self.pasteboard = pasteboard
+        }
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping (Any?, String?) -> Void) {
+            guard !passage, message.name == "copyCode", message.frameInfo.isMainFrame, message.webView?.url == MathAnswer.page,
+                  let code = message.body as? String, !code.isEmpty else { replyHandler(false, nil); return }
+            pasteboard.clearContents()
+            replyHandler(pasteboard.setString(code, forType: .string), nil)
+        }
         func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             rendered = nil
@@ -120,18 +157,22 @@ struct MathSurface: NSViewRepresentable {
             view.reload()
         }
         func update(_ view: WKWebView) {
-            guard ready, !inFlight, source != rendered || dark != renderedDark || passageSize != renderedSize else { return }
+            guard ready, !inFlight, source != rendered || dark != renderedDark || passage != renderedPassage ||
+                    size != renderedSize || language != renderedLanguage else { return }
             rendered = source
             renderedDark = dark
-            renderedSize = passageSize
+            renderedPassage = passage
+            renderedSize = size
+            renderedLanguage = language
             inFlight = true
             // An offscreen or newly attached WebKit view may defer ResizeObserver until the
             // next scroll. Measure the first rendered content in the same JavaScript call.
             view.callAsyncJavaScript("""
-                renderAnswer(source, dark, size);
+                renderAnswer(source, dark, passage, size, language);
                 const box = document.getElementById("answer").getBoundingClientRect();
                 return box.width > 0 ? Math.ceil(box.height) : 0;
-                """, arguments: ["source": source, "dark": dark, "size": passageSize],
+                """, arguments: ["source": source, "dark": dark, "size": size, "language": language.rawValue,
+                                 "passage": passage],
                 in: nil, in: .page) { [weak self, weak view] result in
                     guard let self, let view else { return }
                     self.inFlight = false

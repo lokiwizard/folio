@@ -3,7 +3,13 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="table.css">
 <style>
-:root { color-scheme: light dark }
+:root {
+    color-scheme: light dark;
+    --secondary: color-mix(in srgb, CanvasText 63%, transparent);
+    --inset: color-mix(in srgb, CanvasText 5.5%, transparent);
+    --keyword: #853aa1; --string: #a43d32; --number: #245c9b; --comment: #546c63;
+}
+:root.dark { --keyword: #dfa8fa; --string: #ffafa1; --number: #93caff; --comment: #a3bdb1 }
 * { box-sizing: border-box }
 body { margin: 0; background: transparent; overflow: hidden; color: CanvasText; font: 15px/1.55 -apple-system, sans-serif }
 #answer { display: flow-root; white-space: pre-wrap; overflow-wrap: anywhere }
@@ -20,7 +26,39 @@ h4,h5,h6 { font-size: 1em }
 .formula { white-space: normal; font-size: 1.08em }
 .display { display: block; overflow-x: auto; padding: .4em 0; text-align: center }
 .display math { margin-inline: auto; min-width: max-content }
-code { font: .92em ui-monospace, monospace }
+code { font: .89em/1.5 ui-monospace, "SF Mono", Menlo, monospace; font-variant-ligatures: none }
+#answer:not(.passage) code:not(pre > code) { padding: .08em .28em; border-radius: 4px; background: var(--inset) }
+.code-block { margin-block: .7em; background: var(--inset); border-radius: 10px; overflow: hidden; max-width: 100% }
+.code-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 5px 6px 4px 12px; color: var(--secondary); font-size: .82em; font-weight: 550;
+    white-space: nowrap; -webkit-user-select: none;
+}
+.code-header span { overflow: hidden; text-overflow: ellipsis; margin-right: auto }
+.code-header button {
+    display: inline-flex; align-items: center; gap: 6px; color: inherit; font: inherit; border: 0;
+    background: transparent; padding: 4px 6px; border-radius: 5px; cursor: default;
+}
+.code-header .copy-code::before {
+    content: ""; width: .6em; height: .7em; border: 1px solid; border-radius: 2px;
+    box-shadow: -3px -3px 0 -1px Canvas, -3px -3px 0 0 currentColor; margin: 2px 0 0 3px;
+}
+.code-header button:is(:hover, [aria-pressed="true"]) { color: CanvasText; background: var(--inset) }
+.code-header button:active { opacity: .6 }
+.code-block pre {
+    margin: 0; padding: 4px 12px 12px; overflow-x: auto; tab-size: 4;
+    white-space: pre; overflow-wrap: normal; font: inherit;
+}
+.code-block pre:focus-visible { outline-offset: -2px }
+.code-block pre::-webkit-scrollbar { height: 7px }
+.code-block pre::-webkit-scrollbar-thumb { border-radius: 4px; background: color-mix(in srgb, CanvasText 25%, transparent) }
+.code-block pre::-webkit-scrollbar-thumb:hover { background: var(--secondary) }
+.code-block code { display: block; width: max-content; min-width: 100%; min-height: 1.5em; font-size: .85em }
+.code-block.wrapped code { white-space: pre-wrap; overflow-wrap: anywhere; width: auto }
+.code-block .keyword { color: var(--keyword); font-weight: 600 }
+.code-block .string { color: var(--string) }
+.code-block .number { color: var(--number) }
+.code-block .comment { color: var(--comment) }
 </style>
 <div id="answer"></div>
 <script src="katex.min.js"></script>

@@ -78,7 +78,7 @@ struct ChatQuestionField: NSViewRepresentable {
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.lineFragmentPadding = 0
         view.textContainerInset = .zero
-        view.font = .systemFont(ofSize: 15)
+        view.font = .systemFont(ofSize: 15 * UIMetrics.scale)
         view.delegate = context.coordinator
         scroll.documentView = view
         return scroll
@@ -89,6 +89,8 @@ struct ChatQuestionField: NSViewRepresentable {
         view.inputBoard = pasteboard
         view.attach = attach; view.submit = submit; view.isEditable = editable
         view.setAccessibilityLabel(bilingual("输入问题", "Question"))
+        let size = 15 * UIMetrics.scale
+        if view.font?.pointSize != size { view.font = .systemFont(ofSize: size) }
         if view.string != text && !view.hasMarkedText() { view.string = text }
         if context.coordinator.lastFocus != focusRequest {
             context.coordinator.lastFocus = focusRequest

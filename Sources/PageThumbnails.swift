@@ -34,7 +34,7 @@ actor PageThumbnailStore {
         self.file = file
         self.password = password
         cache.countLimit = 48
-        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.totalCostLimit = 16 * 1024 * 1024
     }
 
     func search(_ needle: String) async -> (hits: [SearchHit], byPage: [Int: Range<Int>]) {
@@ -119,15 +119,16 @@ actor PageThumbnailStore {
             if page.rotation != originalRotation { page.rotation = originalRotation }
         }
         for entry in excerpts where entry.sourceHighlight == nil || entry.usesTagColor == true {
-            guard let tag = entry.tag, let ink = tags.first(where: { $0.id == tag })?.ink else { continue }
+            guard let tag = tags.first(where: { $0.id == entry.tag }) else { continue }
             for line in entry.lines where line.page == request.page {
-                let mark = ink.highlight(in: line.rect)
+                let mark = tag.highlight(in: line.rect)
                 page.addAnnotation(mark)
                 marks.append(mark)
             }
         }
         guard !Task.isCancelled else { return nil }
-        let thumb = page.thumbnail(of: CGSize(width: 186, height: 234), for: .cropBox)
+        // PDFKit renders one pixel per point here, so the box has to cover the widest thumbnail at 2x.
+        let thumb = page.thumbnail(of: CGSize(width: 352, height: 433), for: .cropBox)
         guard let image = thumb.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         cache.setObject(Entry(request, image), forKey: key, cost: image.bytesPerRow * image.height)
         return image

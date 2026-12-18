@@ -11,6 +11,13 @@ struct HighlightHit: Equatable {
 }
 struct Citation: Identifiable, Codable { var id = UUID(); let documentKey: String; var text: String; var anchors: [Anchor]; var pages: [Int] { Array(Set(anchors.map(\.page))).sorted() } }
 
+// Only the PDF overlay needs to follow every drag and scroll position.
+@MainActor
+final class SelectionGeometry: ObservableObject {
+    @Published var frame: CGRect?
+    @Published var region: Anchor?
+}
+
 @MainActor
 final class Reader: ObservableObject {
     @Published private(set) var language: InterfaceLanguage = .chinese
@@ -46,7 +53,8 @@ final class Reader: ObservableObject {
     @Published var panel: Panel = .pins { didSet { if panel == .notes { indexHighlightsIfNeeded() } } }
     @Published var settings = false
     @Published var settingsTab: SettingsTab = .appearance
-    @Published private(set) var selectionFrame: CGRect?
+    let selectionGeometry = SelectionGeometry()
+    var selectionFrame: CGRect? { selectionGeometry.frame }
     @Published private(set) var focusedHighlight: HighlightHit?
     @Published var showFind = false
     @Published var query = ""
@@ -55,7 +63,10 @@ final class Reader: ObservableObject {
     @Published var hitIndex = 0
     private var hitsByPage: [Int: Range<Int>] = [:]
     @Published var regionMode = false
-    @Published var region: Anchor?
+    var region: Anchor? {
+        get { selectionGeometry.region }
+        set { selectionGeometry.region = newValue }
+    }
     @Published var hasText = false
     @Published var error: String?
     @Published var locked: (URL, PDFDocument)?
@@ -107,6 +118,7 @@ final class Reader: ObservableObject {
         }
         language = prefs.language ?? .chinese
         UIStrings.language = language
+        UIMetrics.apply(prefs.uiScale ?? 1)
         if prefs.migratePresetColors() { persistPreferences() }
     }
     var profile: Profile? { prefs.profiles.first { $0.id == prefs.active } }
@@ -213,6 +225,16 @@ final class Reader: ObservableObject {
         return min(range.upperBound, max(range.lowerBound, prefs.memoFontSize ?? Preferences.defaultMemoFontSize))
     }
     var memoFont: Font { .system(size: CGFloat(memoFontSize)) }
+    var uiScale: Double {
+        let value = prefs.uiScale ?? 1
+        return Preferences.uiScales.contains(value) ? value : 1
+    }
+    func setUIScale(_ value: Double) {
+        guard Preferences.uiScales.contains(value), value != uiScale else { return }
+        prefs.uiScale = value
+        UIMetrics.apply(value)
+        persistPreferences()
+    }
     func setMemoFontSize(_ size: Int) {
         guard Preferences.memoFontSizes.contains(size), size != memoFontSize else { return }
         prefs.memoFontSize = size
@@ -230,8 +252,9 @@ final class Reader: ObservableObject {
         if persist { persistPreferences() }
     }
     func refreshSelectionFrame() {
+        guard hasText || region != nil || focusedHighlight != nil || selectionFrame != nil else { return }
         let next = pdf?.visibleSelectionFrame()
-        if selectionFrame != next { selectionFrame = next }
+        if selectionFrame != next { selectionGeometry.frame = next }
     }
     func choose() {
         let panel = NSOpenPanel()
@@ -323,7 +346,7 @@ final class Reader: ObservableObject {
         searchTask?.cancel(); searchTask = nil
         resetChat(); composerOpen = false; conversations = []; historyReadable = true
         focusedHighlight = nil
-        selectionFrame = nil
+        selectionGeometry.frame = nil
         query = ""; hits = []; hitsByPage = [:]; showFind = false; searching = false
         region = nil; regionMode = false; hasText = false; canBack = false
         pinPreviews = nil
@@ -368,7 +391,11 @@ final class Reader: ObservableObject {
     func viewChanged(_ name: Notification.Name, view: PaperView) {
         guard pdf === view, !restoring else { return }
         if name == .PDFViewSelectionChanged {
-            let value = !(view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            // Avoid extracting an ever-growing passage on every mouse drag.
+            // The mouse-up path checks the final text, including whitespace-only selections.
+            let dragging = (view.window as? ReaderWindow)?.selectingTextIn === view
+            let value = dragging ? view.currentSelection?.pages.isEmpty == false
+                : !(view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             if hasText != value { hasText = value }
             if value && focusedHighlight != nil { focusedHighlight = nil }
         } else {
@@ -584,11 +611,11 @@ final class Reader: ObservableObject {
                 return
             }
         }
-        guard let ink = prefs.tags.first(where: { $0.id == entry.tag })?.ink else { return }
+        guard let tag = prefs.tags.first(where: { $0.id == entry.tag }) else { return }
         marks[entry.id] = entry.lines.compactMap { line in
             guard let page = document?.safePage(line.page) else { return nil }
             _ = originalMarks(line.page, on: page)
-            let mark = ink.highlight(in: line.rect)
+            let mark = tag.highlight(in: line.rect)
             if !entry.note.isEmpty { mark.contents = entry.note }
             page.addAnnotation(mark)
             return mark
@@ -624,7 +651,7 @@ final class Reader: ObservableObject {
     }
     func updateTag(_ tag: SemanticTag) {
         guard let index = prefs.tags.firstIndex(where: { $0.id == tag.id }) else { return }
-        let recolor = prefs.tags[index].ink != tag.ink
+        let recolor = prefs.tags[index].ink != tag.ink || prefs.tags[index].customColor != tag.customColor
         prefs.tags[index] = tag
         if recolor {
             prefs.tags[index].overridesSourceColor = true

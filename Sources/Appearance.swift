@@ -60,7 +60,7 @@ struct SidebarSurface: View {
 }
 
 enum InspectorType {
-    static let reading = Font.system(size: 15.5)
-    static let control = Font.system(size: 14, weight: .medium)
-    static let detail = Font.system(size: 14)
+    static var reading: Font { uiFont(15.5) }
+    static var control: Font { uiFont(14, weight: .medium) }
+    static var detail: Font { uiFont(14) }
 }

@@ -119,8 +119,8 @@ struct AnnotationPassage: View {
         Button { expanded.toggle() } label: {
             HStack(spacing: 4) {
                 Text(expanded ? bilingual("收起全文", "Show less") : bilingual("展开全文", "Show full text"))
-                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
-            }.font(.system(size: 13, weight: .medium)).padding(.vertical, 3)
+                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(uiFont(9, weight: .semibold))
+            }.font(uiFont(13, weight: .medium)).padding(.vertical, 3)
         }.buttonStyle(ReaderButtonStyle()).foregroundStyle(PaperStyle.accent)
     }
     var body: some View {

@@ -46,6 +46,10 @@ extension Reader {
     }
 }
 
+// A zero-opacity native menu drops out of hit testing until the next hover frame.
+// Keep its button in place and reveal just the ellipsis.
+private let cardMenuPlaceholder = NSImage(size: NSSize(width: 14, height: 14))
+
 struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
     let reference: CardReference
     let customTitle: String?
@@ -65,6 +69,7 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
     @ViewBuilder let content: () -> Content
     @ViewBuilder let actions: () -> Actions
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var renaming = false
     @State private var hovered = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -78,9 +83,9 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
             Button(action: goToPage) {
                 HStack(spacing: 3) {
                     Text(pageName(page)).monospacedDigit()
-                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
+                    Image(systemName: "arrow.up.right").font(uiFont(10, weight: .medium))
                         .accessibilityHidden(true)
-                }.font(.system(size: 13, weight: .medium)).fixedSize().padding(.vertical, 2)
+                }.font(uiFont(13, weight: .medium)).fixedSize().padding(.vertical, 2)
             }.buttonStyle(ReaderButtonStyle()).foregroundStyle(PaperStyle.accent)
                 .accessibilityIdentifier("folio.card.page." + reference.id.uuidString)
         }
@@ -110,11 +115,14 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
                     Divider()
                     actions()
                 } label: {
-                    Image(systemName: "ellipsis").frame(width: 24, height: 26)
+                    Image(nsImage: cardMenuPlaceholder).frame(width: 24, height: 26)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("卡片选项")).help(L("卡片选项"))
                     .focused($focused, equals: .options)
-                    .opacity(showsActions ? 1 : 0)
+                    .overlay {
+                        Image(systemName: "ellipsis").opacity(showsActions ? 1 : 0)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 GlyphButton(symbol: collapsed ? "chevron.right" : "chevron.down",
                             title: collapsed ? L("展开") : L("折叠"), action: toggle)
                     .focused($focused, equals: .disclosure)
@@ -131,7 +139,12 @@ struct SidebarCard<Heading: View, Content: View, Actions: View>: View {
             shape.fill(PaperStyle.surface.opacity(scheme == .dark ? 0.76 : 0.92))
             if let tint { shape.fill(Color(nsColor: tint.color).opacity(scheme == .dark ? 0.20 : 0.14)) }
         }
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(scheme == .dark ? 0.14 : 0.10), lineWidth: 0.7).allowsHitTesting(false) }
+        .overlay {
+            let strong = contrast == .increased
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(.primary.opacity(strong ? 0.32 : (scheme == .dark ? 0.14 : 0.10)), lineWidth: strong ? 1 : 0.7)
+                .allowsHitTesting(false)
+        }
         .shadow(color: .black.opacity(0.045), radius: 2, y: 1)
         .opacity(drag.placement?.source == reference ? 0 : 1)
         .background {

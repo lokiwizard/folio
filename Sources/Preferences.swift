@@ -18,13 +18,13 @@ struct PreferencesView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(L("设置")).font(.system(size: 23, weight: .semibold)).padding(.leading, 10).padding(.bottom, 16)
+                Text(L("设置")).font(uiFont(23, weight: .semibold)).padding(.leading, 10).padding(.bottom, 16)
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     let active = tab == r.settingsTab
                     Button { r.settingsTab = tab } label: {
                         HStack(spacing: 9) {
                             Image(systemName: tab.symbol).frame(width: 20).foregroundStyle(active ? PaperStyle.accent : PaperStyle.muted)
-                            Text(tab.title).font(.system(size: 15, weight: active ? .semibold : .regular)).fixedSize()
+                            Text(tab.title).font(uiFont(15, weight: active ? .semibold : .regular)).fixedSize()
                             Spacer(minLength: 0)
                         }.padding(.horizontal, 10).frame(height: 37).contentShape(Rectangle())
                             .background(active ? PaperStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -39,7 +39,7 @@ struct PreferencesView: View {
             Divider()
             VStack(alignment: .leading, spacing: 17) {
                 HStack {
-                    Text(r.settingsTab.title).font(.system(size: 22, weight: .semibold))
+                    Text(r.settingsTab.title).font(uiFont(22, weight: .semibold))
                     Spacer()
                     Button(L("完成")) { dismiss() }.keyboardShortcut(.cancelAction).hoverHighlight()
                 }
@@ -51,7 +51,7 @@ struct PreferencesView: View {
                 Spacer(minLength: 0)
             }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(PaperStyle.paper)
-        }.font(.system(size: 15)).controlSize(.regular)
+        }.font(uiFont(15)).controlSize(.regular)
             .frame(width: min(752, (NSScreen.main?.visibleFrame.width ?? 980) - 32),
                    height: min(490, (NSScreen.main?.visibleFrame.height ?? 720) - 80))
             .background { WindowSurface(strength: r.glassStrength) }
@@ -67,7 +67,7 @@ private struct AppearanceSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(L("窗口外观")).font(.system(size: 16, weight: .semibold))
+                Text(L("窗口外观")).font(uiFont(16, weight: .semibold))
                 HStack(spacing: 10) {
                     ForEach(InterfaceAppearance.allCases, id: \.self) { mode in
                         let selected = mode == r.appearance
@@ -78,7 +78,7 @@ private struct AppearanceSettings: View {
                                     if mode == .system { appearanceSwatch(dark: true) }
                                 }.frame(height: 43).clipShape(RoundedRectangle(cornerRadius: 5))
                                     .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(PaperStyle.line, lineWidth: 0.6) }
-                                Text(mode.title).font(.system(size: 14, weight: selected ? .semibold : .regular))
+                                Text(mode.title).font(uiFont(14, weight: selected ? .semibold : .regular))
                             }.padding(8).frame(maxWidth: .infinity)
                                 .background(selected ? PaperStyle.accent.opacity(0.075) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? PaperStyle.accent : PaperStyle.line, lineWidth: selected ? 1.5 : 0.6) }
@@ -88,7 +88,7 @@ private struct AppearanceSettings: View {
             }.padding(15).sidebarCardSurface()
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Text(L("备注字号")).font(.system(size: 16, weight: .semibold))
+                    Text(L("备注字号")).font(uiFont(16, weight: .semibold))
                     Spacer()
                     Text(verbatim: "\(r.memoFontSize) pt").monospacedDigit()
                     Stepper(L("备注字号"), value: Binding(get: { r.memoFontSize }, set: r.setMemoFontSize), in: Preferences.memoFontSizes)
@@ -98,18 +98,33 @@ private struct AppearanceSettings: View {
                 Text(L("便签和批注的个人备注会以这个字号显示。"))
                     .font(r.memoFont).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
             }.padding(15).sidebarCardSurface()
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Text(L("界面字号")).font(uiFont(16, weight: .semibold))
+                    Spacer()
+                    Picker(L("界面字号"), selection: Binding(get: { r.uiScale }, set: r.setUIScale)) {
+                        Text(L("标准")).tag(1.0)
+                        Text(L("大")).tag(1.1)
+                        Text(L("更大")).tag(1.25)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().accessibilityLabel(L("界面字号"))
+                }
+                Text(L("界面文字按这个比例放大，备注字号单独设置。"))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(15).sidebarCardSurface()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(L("毛玻璃强度")).font(.system(size: 16, weight: .semibold))
+                    Text(L("毛玻璃强度")).font(uiFont(16, weight: .semibold))
                     Spacer()
                     Text(r.glassStrength, format: .percent.precision(.fractionLength(0))).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Slider(value: Binding(get: { r.glassStrength }, set: { r.setGlassStrength($0, persist: !adjusting) }), in: 0...1, step: 0.05,
                        onEditingChanged: { editing in adjusting = editing; if !editing { r.persistPreferences() } }) { Text(L("毛玻璃强度")) }
                     .labelsHidden().disabled(reduced)
-                HStack { Text(L("不透明")); Spacer(); Text(L("通透")) }.font(.system(size: 13)).foregroundStyle(.secondary)
+                HStack { Text(L("不透明")); Spacer(); Text(L("通透")) }.font(uiFont(13)).foregroundStyle(.secondary)
                 GlassPreview(strength: r.glassStrength)
-                if reduced { Text(L("系统已开启「降低透明度」。")).font(.system(size: 13)).foregroundStyle(.secondary) }
+                if reduced { Text(L("系统已开启「降低透明度」。")).font(uiFont(13)).foregroundStyle(.secondary) }
             }.padding(15).sidebarCardSurface()
         }.padding(1).onDisappear { if adjusting { r.persistPreferences() } }
     }
@@ -148,6 +163,7 @@ private struct GlassPreview: View {
 
 private struct TagsSettings: View {
     @ObservedObject var r: Reader
+    @State private var creating = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("语义标签")).font(.headline)
@@ -159,7 +175,10 @@ private struct TagsSettings: View {
                     }
                 }
             }
-            Button { let tag = SemanticTag(name: L("新标签"), ink: .blue); r.prefs.tags.append(tag); r.persistPreferences() } label: { Label(L("添加标签"), systemImage: "plus") }.hoverHighlight()
+            Button { creating = true } label: { Label(L("添加标签"), systemImage: "plus") }.hoverHighlight()
+                .sheet(isPresented: $creating) {
+                    HighlightPalette(tags: r.prefs.tags) { name, color in _ = r.addTag(named: name, color: color) }
+                }
         }
     }
 }
@@ -168,6 +187,7 @@ private struct TagRow: View {
     var tag: SemanticTag
     @State private var name: String
     @State private var edited = false
+    @State private var picking = false
     @FocusState private var naming: Bool
     init(r: Reader, tag: SemanticTag) { self.r = r; self.tag = tag; _name = State(initialValue: tag.displayName) }
     private func saveName() {
@@ -181,15 +201,29 @@ private struct TagRow: View {
     }
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(Color(nsColor: tag.ink.color)).frame(width: 13, height: 13).accessibilityHidden(true)
+            Button { saveName(); picking = true } label: {
+                Circle().fill(Color(nsColor: tag.color)).frame(width: 13, height: 13)
+                    .frame(width: 22, height: 24).contentShape(Rectangle())
+            }.buttonStyle(ReaderButtonStyle()).help(L("颜色")).accessibilityLabel(L("颜色"))
             TextField(L("标签名称"), text: Binding(get: { name }, set: { name = $0; edited = true }))
                 .textFieldStyle(.plain).focused($naming)
                 .onSubmit(saveName).onChange(of: naming) { _, focused in if !focused { saveName() } }
                 .onDisappear(perform: saveName)
-            if r.prefs.defaultTagID == tag.id { Image(systemName: "star.fill").font(.system(size: 13)).foregroundStyle(.secondary).help(L("默认")).accessibilityLabel(L("默认")) }
-            Picker(L("颜色"), selection: Binding(get: { tag.ink }, set: { var edit = tag; edit.ink = $0; r.updateTag(edit) })) {
-                ForEach(Ink.allCases) { Text($0.title).tag($0) }
-            }.labelsHidden().frame(width: 95).hoverHighlight()
+            if r.prefs.defaultTagID == tag.id { Image(systemName: "star.fill").font(uiFont(13)).foregroundStyle(.secondary).help(L("默认")).accessibilityLabel(L("默认")) }
+            Button { saveName(); picking = true } label: {
+                HStack(spacing: 6) {
+                    let rgb = PinColor(tag.color)
+                    Text(HighlightSwatch.all.first { $0.id == rgb }?.title ?? L("自选颜色"))
+                    Image(systemName: "paintpalette")
+                }.font(InspectorType.detail).padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
+            }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary).help(L("颜色"))
+                .sheet(isPresented: $picking) {
+                    HighlightPalette(tag: tag, tags: r.prefs.tags) { _, color in
+                        guard var edit = r.prefs.tags.first(where: { $0.id == tag.id }) else { return }
+                        edit.setColor(color)
+                        r.updateTag(edit)
+                    }
+                }
             Menu {
                 Button(L("设为默认标签")) { r.prefs.defaultTagID = tag.id; r.persistPreferences() }
                     .disabled(r.prefs.defaultTagID == tag.id)
@@ -306,7 +340,7 @@ private struct ServiceSettings: View {
                 Divider()
                 Text(bilingual("每个服务地址只需保存一次密钥。点「选择模型」获取账号可用的模型，也可以直接填写模型 ID。",
                                "Save one key per service endpoint. Choose a model from your account or enter a model ID."))
-                    .font(.system(size: 13)).foregroundStyle(PaperStyle.muted).lineSpacing(3)
+                    .font(uiFont(13)).foregroundStyle(PaperStyle.muted).lineSpacing(3)
             }.padding(15).sidebarCardSurface().padding(1).disabled(testing)
         }.onDisappear { testTask?.cancel() }
             .onChange(of: r.language) { if case .failure? = feedback { feedback = nil } }

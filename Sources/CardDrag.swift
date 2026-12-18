@@ -310,29 +310,32 @@ final class ReaderWindow: NSWindow {
     private(set) weak var selectingTextIn: PaperView?
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .scrollWheel, attachedSheet == nil,
-           abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
-            let point = event.window == nil ? convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
-            if scroll(event, at: point, in: timelineMarker) { return }
-            if scroll(event, at: point, in: transcriptMarker) {
-                transcriptMarker?.rememberPosition()
-                return
-            }
-            // The inspector scrolls vertically. A wide equation handles horizontal gestures itself.
-            var hit = contentHit(at: point)
-            while let view = hit {
-                if view.identifier == MathSurface.passageIdentifier, let inspector = view.enclosingScrollView {
-                    inspector.scrollWheel(with: event)
-                    return
-                }
-                hit = view.superview
-            }
-        }
         switch event.type {
         case .cursorUpdate where attachedSheet == nil:
             if let cursor = hoverCursor(for: event) { cursor.set(); return }
         case .scrollWheel where attachedSheet == nil:
             let point = event.window == nil ? convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
+            let vertical = abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX)
+            if vertical {
+                if scroll(event, at: point, in: timelineMarker) { return }
+                if scroll(event, at: point, in: transcriptMarker) {
+                    transcriptMarker?.rememberPosition()
+                    return
+                }
+            }
+            let hit = contentHit(at: point)
+            let paper = paper(under: hit)
+            if vertical && paper == nil {
+                // A wide equation handles horizontal gestures itself.
+                var node = hit
+                while let view = node {
+                    if view.identifier == MathSurface.passageIdentifier, let inspector = view.enclosingScrollView {
+                        inspector.scrollWheel(with: event)
+                        return
+                    }
+                    node = view.superview
+                }
+            }
             if event.modifierFlags.intersection([.control, .command, .option]) == .control {
                 for thumbnail in thumbnailSurfaces.allObjects where !thumbnail.isHiddenOrHasHiddenAncestor {
                     let local = thumbnail.convert(point, from: nil)
@@ -342,7 +345,7 @@ final class ReaderWindow: NSWindow {
                     }
                 }
             }
-            if let paper = paper(at: point) {
+            if let paper {
                 if event.modifierFlags.contains(.control) {
                     if paper.zoomWithWheel(event, at: paper.convert(point, from: nil)) { return }
                 } else if event.modifierFlags.intersection([.option, .command]).isEmpty,
@@ -358,7 +361,7 @@ final class ReaderWindow: NSWindow {
             let hit = contentHit(at: event.locationInWindow)
             if hit is ResizeEdge.Handle || hit?.identifier == AnnotationPassage.selectionID { break }
             if hit is NSScroller { NSCursor.arrow.set() }
-            if attachedSheet == nil, let paper = paper(at: event.locationInWindow) {
+            if attachedSheet == nil, let paper = paper(under: hit) {
                 makeFirstResponder(paper)
                 paper.focusHighlight(for: event)
                 if paper.readingCursor(for: paper.areaOfInterest(forMouse: event)) == .iBeam {
@@ -441,8 +444,9 @@ final class ReaderWindow: NSWindow {
         guard let content = contentView, let parent = content.superview else { return nil }
         return content.hitTest(parent.convert(point, from: nil))
     }
-    func pointerIsOverScroller(in paper: PaperView) -> Bool {
+    func pointerIsOverPaperControl(in paper: PaperView) -> Bool {
         let point = mouseLocationOutsideOfEventStream
+        if paper.selectionControlsContain(point) { return true }
         guard let scroll = paper.documentView?.enclosingScrollView,
               [scroll.horizontalScroller, scroll.verticalScroller].contains(where: { bar in
                   guard let bar else { return false }
@@ -458,6 +462,8 @@ final class ReaderWindow: NSWindow {
     }
     private func hoverCursor(for event: NSEvent) -> NSCursor? {
         var hit = contentHit(at: event.locationInWindow)
+        if selectingTextIn == nil, readingPaper?.selectionControlsContain(event.locationInWindow) == true,
+           !(hit is NSTextView) { return .arrow }
         while let view = hit {
             if view is ResizeEdge.Handle { return .resizeLeftRight }
             if view is NSScroller { return .arrow }
@@ -470,8 +476,8 @@ final class ReaderWindow: NSWindow {
         }
         return nil
     }
-    private func paper(at point: CGPoint) -> PaperView? {
-        var hit = contentHit(at: point)
+    private func paper(under hitView: NSView?) -> PaperView? {
+        var hit = hitView
         while let view = hit {
             if view is NSScroller { return nil }
             if let paper = view as? PaperView { return paper }
@@ -483,7 +489,7 @@ final class ReaderWindow: NSWindow {
     func endTextSelection() {
         guard let paper = selectingTextIn else { return }
         selectingTextIn = nil
-        paper.reader?.refreshSelectionFrame()
+        paper.reader?.viewChanged(.PDFViewSelectionChanged, view: paper)
     }
     override func resignKey() {
         endTextSelection()

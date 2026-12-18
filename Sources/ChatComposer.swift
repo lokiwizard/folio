@@ -5,17 +5,25 @@ import SwiftUI
 private struct ComposerGrip: NSViewRepresentable {
     var moved: (CGSize, Bool) -> Void
     var clicked: () -> Void
-    func makeNSView(context: Context) -> Handle { Handle() }
-    func updateNSView(_ view: Handle, context: Context) { view.moved = moved; view.clicked = clicked }
+    var hovered: (Bool) -> Void
+    func makeNSView(context: Context) -> Handle {
+        let view = Handle()
+        view.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: view, userInfo: nil))
+        return view
+    }
+    func updateNSView(_ view: Handle, context: Context) { view.moved = moved; view.clicked = clicked; view.hovered = hovered }
 
     final class Handle: NSView {
         var moved: ((CGSize, Bool) -> Void)?
         var clicked: (() -> Void)?
+        var hovered: ((Bool) -> Void)?
         private var down = CGPoint.zero
         private var dragging = false
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseMoved(with event: NSEvent) { NSCursor.arrow.set() }
+        override func mouseEntered(with event: NSEvent) { hovered?(true) }
+        override func mouseExited(with event: NSEvent) { hovered?(false) }
         override func mouseDown(with event: NSEvent) {
             NSCursor.arrow.set()
             down = event.locationInWindow; dragging = false
@@ -45,8 +53,10 @@ struct ThinkingIndicator: View {
 
     var body: some View {
         let dark = scheme == .dark
-        let ink = dark ? Color(red: 0.67, green: 0.84, blue: 0.98) : Color(red: 0.14, green: 0.34, blue: 0.54)
-        let fill = dark ? Color(red: 0.16, green: 0.24, blue: 0.33) : Color(red: 0.87, green: 0.93, blue: 0.98)
+        // Follow the system accent instead of a fixed blue, so the indicator matches the rest of the chrome.
+        let accent = Color(nsColor: .controlAccentColor)
+        let ink = accent
+        let fill = accent.opacity(dark ? 0.30 : 0.16)
         ZStack {
             Image(systemName: "bubble.left.fill").foregroundStyle(fill)
             Image(systemName: "bubble.left").foregroundStyle(ink.opacity(contrast == .increased ? 0.95 : 0.68))
@@ -87,30 +97,39 @@ struct ChatLauncherLabel: View {
     let title: String
     let waiting: Bool
     let receivingDrop: Bool
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
-        let onInk: Color = scheme == .dark ? .black : .white
         HStack(spacing: 9) {
             if waiting && !receivingDrop {
                 ThinkingIndicator(size: 32)
             } else {
                 ZStack {
-                    Circle().fill(receivingDrop ? PaperStyle.accent : PaperStyle.text)
+                    Circle().fill(receivingDrop ? PaperStyle.accent : PaperStyle.accent.opacity(0.12))
                     Image(systemName: receivingDrop ? "plus" : "text.bubble")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(receivingDrop ? .white : onInk)
+                        .font(uiFont(16, weight: .medium))
+                        .foregroundStyle(receivingDrop ? .white : PaperStyle.accent)
                 }.frame(width: 32, height: 32)
             }
-            Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+            Text(title).font(uiFont(15, weight: .semibold)).lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 0)
-            Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
+            Image(systemName: "chevron.up").font(uiFont(10, weight: .semibold))
                 .foregroundStyle(.secondary)
         }
         .padding(.leading, 7).padding(.trailing, 14)
         .frame(minWidth: Self.size.width).frame(height: Self.size.height)
         .fixedSize().contentShape(Capsule())
+    }
+}
+
+extension ChatAttachment {
+    var symbol: String {
+        switch content {
+        case .passage: "highlighter"
+        case .clip(_, .pin): "pin"
+        case .clip(_, .region): "viewfinder"
+        case .loading: "clock"
+        case .file: "paperclip"
+        }
     }
 }
 
@@ -129,6 +148,14 @@ struct FloatingChat: View {
     @State private var preview = false
     @State private var previewMessages: [ChatLine] = []
     @State private var previewError = ""
+    @State private var hovering = false
+    @State private var idle = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // The capsule sits on top of the page, so it steps back while nobody is using it.
+    private var stayVisible: Bool { r.composerOpen || r.sending || drag.overChat || fileTarget || hovering || voiceOver }
+    private var faded: Bool { idle && !stayVisible }
 
     private let accent = Color(nsColor: .controlAccentColor)
     private var glass: Double { reduceTransparency ? 0 : r.glassStrength }
@@ -150,7 +177,7 @@ struct FloatingChat: View {
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(324.0, max(1, geo.size.width - 24))
+            let width = min(346 * UIMetrics.scale, max(1, geo.size.width - 24))
             let rangeX = max(0, geo.size.width - (r.composerOpen ? width : panelSize.width) - 24)
             let rangeY = max(0, geo.size.height - panelSize.height - 24)
             let grip = ComposerGrip { offset, ended in
@@ -160,7 +187,8 @@ struct FloatingChat: View {
                     translation = .zero
                 } else { translation = offset }
             } clicked: { if !r.composerOpen { r.composerOpen = true } }
-            let radius: CGFloat = r.composerOpen ? 14 : ChatLauncherLabel.size.height / 2
+              hovered: { hovering = $0 }
+            let radius: CGFloat = r.composerOpen ? 17 : ChatLauncherLabel.size.height / 2
             let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
             VStack(alignment: .leading, spacing: 0) {
                 if r.composerOpen {
@@ -170,71 +198,69 @@ struct FloatingChat: View {
                                 if waiting {
                                     ThinkingIndicator(size: 22)
                                 } else {
-                                    Image(systemName: "text.bubble").font(.system(size: 14, weight: .semibold))
+                                    Image(systemName: "text.bubble").font(uiFont(14, weight: .semibold))
                                 }
                             }.frame(width: 22, height: 22).foregroundStyle(accent)
-                            Text(heading).font(.system(size: 13, weight: .semibold)).fixedSize()
+                            Text(heading).font(uiFont(14, weight: .semibold)).lineLimit(1)
                             Spacer(minLength: 0)
                         }.overlay { grip.help(bilingual("拖动以移动浮窗", "Drag to move")) }
                         sourceMenu
                         Button { r.composerOpen = false } label: {
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 26).contentShape(Rectangle())
+                                .font(uiFont(11, weight: .semibold)).frame(width: 24, height: 26).contentShape(Rectangle())
                         }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary)
                             .accessibilityLabel(L("折叠"))
-                    }.padding(.horizontal, 10).padding(.vertical, 4)
-                    VStack(alignment: .leading, spacing: 8) {
+                    }.padding(.horizontal, 11).padding(.vertical, 6)
+                    VStack(alignment: .leading, spacing: 9) {
                         if let cite = r.citation {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Label(cite.pages.map(pageName).joined(separator: ", "), systemImage: "text.quote")
+                                    Label(cite.pages.map(pageName).joined(separator: ", "), systemImage: "text.quote").lineLimit(1)
                                     Spacer()
                                     Button { r.citation = nil } label: { Image(systemName: "xmark").frame(width: 18, height: 18) }
                                         .buttonStyle(ReaderButtonStyle()).disabled(r.sending).accessibilityLabel(bilingual("移除选区", "Remove selection"))
-                                }.font(.caption.weight(.medium)).foregroundStyle(accent)
-                                let quote = Text(verbatim: cite.text).font(InspectorType.detail)
+                                }.font(uiFont(12, weight: .medium)).foregroundStyle(accent)
+                                let quote = Text(verbatim: cite.text).font(InspectorType.detail).lineSpacing(2)
                                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                                quote.hidden().accessibilityHidden(true)
-                                    .frame(maxHeight: min(132, geo.size.height * 0.22), alignment: .top).clipped()
+                                quote.lineLimit(geo.size.height < 520 ? 3 : 5).hidden().accessibilityHidden(true)
                                     .overlay { ScrollView { quote.textSelection(.enabled) } }
-                            }.padding(8).background(accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+                            }.padding(.leading, 10)
+                                .overlay(alignment: .leading) { Capsule().fill(accent.opacity(0.52)).frame(width: 2) }
                             HStack(spacing: 6) {
                                 ForEach([("解释", "请解释这段文字。"), ("翻译", "请把这段文字翻译成中文。"), ("总结", "请用中文总结这段文字。")], id: \.0) { title, prompt in
                                     Button {
                                         r.question = L(prompt)
                                         focusRequest += 1
                                     } label: {
-                                        Text(L(title)).lineLimit(1).frame(maxWidth: .infinity)
+                                        Text(L(title)).font(uiFont(13, weight: .medium)).lineLimit(1)
+                                            .frame(maxWidth: .infinity, minHeight: 27)
+                                            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                                            .contentShape(Rectangle())
                                     }
-                                    .hoverHighlight()
                                     .accessibilityIdentifier("selectionPrompt." + title)
                                 }
-                            }.buttonStyle(.bordered).controlSize(.regular).disabled(r.sending)
+                            }.buttonStyle(ReaderButtonStyle(radius: 7)).disabled(r.sending)
                         }
                         if count > 0 { sources }
                         ChatQuestionField(text: $r.question, pasteboard: r.imagePasteboard, editable: !r.sending, focusRequest: focusRequest,
                                           attach: r.attachFiles, submit: r.send)
                             .overlay(alignment: .topLeading) {
                                 if r.question.isEmpty {
-                                    Text(bilingual("输入问题…", "Ask a question…")).font(.system(size: 15))
-                                        .foregroundStyle(.tertiary).allowsHitTesting(false).accessibilityHidden(true)
+                                    Text(bilingual("输入问题…", "Ask a question…")).font(uiFont(15))
+                                        .foregroundStyle(.secondary).allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }
                         if !r.chatError.isEmpty { Text(r.chatError).font(InspectorType.detail).foregroundStyle(.red).lineLimit(3).help(r.chatError) }
-                    }.padding(.horizontal, 10).padding(.vertical, 8)
-                        .background(PaperStyle.surface.opacity(0.82 - 0.66 * glass), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.09), lineWidth: 0.6).allowsHitTesting(false) }
-                        .padding(.horizontal, 7)
-                    HStack(spacing: 8) {
+                    }.padding(.horizontal, 15).padding(.top, 3).padding(.bottom, 6)
+                    HStack(spacing: 5) {
                         Button {
                             if r.profile != nil { choosingModel = true }
                             else { r.settingsTab = .ai; r.settings = true }
                         } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "cpu")
                                 Text(r.profile.map { $0.model.isEmpty ? bilingual("选择模型", "Choose model") : $0.model } ?? L("配置 AI 服务")).lineLimit(1)
-                                Image(systemName: "chevron.down").font(.system(size: 8))
-                            }.font(.system(size: 12, weight: .medium))
+                                Image(systemName: "chevron.down").font(uiFont(8))
+                            }.font(uiFont(13, weight: .medium)).padding(.horizontal, 5).frame(height: 28).contentShape(Rectangle())
                         }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary).disabled(r.sending)
                             .popover(isPresented: $choosingModel) {
                                 if let service = r.profile {
@@ -255,14 +281,14 @@ struct FloatingChat: View {
                             .disabled(r.importingFiles)
                         Button { if r.sending { r.stopAnswer() } else { r.send() } } label: {
                             Image(systemName: r.sending ? "stop.fill" : "arrow.up")
-                                .font(.system(size: r.sending ? 11 : 14, weight: .bold)).frame(width: 25, height: 25)
+                                .font(uiFont(r.sending ? 11 : 14, weight: .bold)).frame(width: 28, height: 28)
                                 .foregroundStyle(.white).background(accent, in: Circle())
                         }.buttonStyle(ReaderButtonStyle(radius: 13))
                             .disabled(!r.sending && !canSend)
                             .opacity(r.sending || canSend ? 1 : 0.54)
                             .help(r.sending ? bilingual("停止", "Stop") : L("发送"))
                             .accessibilityLabel(r.sending ? bilingual("停止", "Stop") : L("发送"))
-                    }.padding(.horizontal, 10).padding(.vertical, 4)
+                    }.padding(.horizontal, 10).padding(.top, 3).padding(.bottom, 9)
                 } else {
                     Button { r.composerOpen = true } label: {
                         ChatLauncherLabel(title: heading, waiting: waiting, receivingDrop: drag.overChat)
@@ -278,9 +304,10 @@ struct FloatingChat: View {
                 .background { if r.composerOpen { grip } }
                 .background {
                     PaperGlass(strength: glass, corner: radius)
+                    shape.fill(PaperStyle.surface.opacity(glass * (r.composerOpen ? 0.54 : 0.3)))
                 }
                 .clipShape(shape)
-                .overlay { shape.strokeBorder(drag.overChat || fileTarget ? accent : Color.primary.opacity(0.17), lineWidth: drag.overChat || fileTarget ? 2 : 0.7).allowsHitTesting(false) }
+                .overlay { shape.strokeBorder(drag.overChat || fileTarget ? accent : Color.primary.opacity(0.13), lineWidth: drag.overChat || fileTarget ? 2 : 0.6).allowsHitTesting(false) }
                 .dropDestination(for: URL.self) { urls, _ in
                     let files = urls.filter(\.isFileURL)
                     guard !r.sending, !files.isEmpty else { return false }
@@ -292,6 +319,16 @@ struct FloatingChat: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
                 .offset(x: 12 + min(rangeX, max(0, x * rangeX + translation.width)),
                         y: 12 + min(rangeY, max(0, y * rangeY + translation.height)))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14)) { view in
+                    view.opacity(faded ? 0.78 : 1)
+                }
+                .task(id: stayVisible) {
+                    idle = false
+                    guard !stayVisible else { return }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    idle = true
+                }
         }
         .onChange(of: r.composerOpen) { if r.composerOpen { focusRequest += 1 } }
         .onChange(of: count) { if r.composerOpen { focusRequest += 1 } }
@@ -347,8 +384,8 @@ struct FloatingChat: View {
             HStack(spacing: 5) {
                 Image(systemName: r.wholePaper ? "doc.text" : "paperclip")
                 Text(scope).lineLimit(1)
-                if !r.sending { Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }
-            }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 8).frame(height: 23)
+                if !r.sending { Image(systemName: "chevron.down").font(uiFont(8, weight: .semibold)) }
+            }.font(uiFont(12, weight: .medium)).padding(.horizontal, 8).frame(height: 23)
                 .background(Color.primary.opacity(0.055), in: Capsule())
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().hoverHighlight(radius: 12).disabled(r.sending)
     }
@@ -356,14 +393,7 @@ struct FloatingChat: View {
         ScrollView(.horizontal) {
             HStack(spacing: 5) {
                 ForEach(r.attachments) { source in
-                    let symbol = switch source.content {
-                    case .passage: "highlighter"
-                    case .clip(_, .pin): "pin"
-                    case .clip(_, .region): "viewfinder"
-                    case .loading: "clock"
-                    case .file: "paperclip"
-                    }
-                    chip(symbol, source.label) { r.removeAttachment(source.id) }
+                    chip(source.symbol, source.label) { r.removeAttachment(source.id) }
                 }
             }
         }.scrollIndicators(.hidden)
@@ -372,9 +402,9 @@ struct FloatingChat: View {
         HStack(spacing: 5) {
             Image(systemName: symbol)
             Text(title).lineLimit(1).frame(maxWidth: 140)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).frame(width: 16, height: 20) }
+            Button(action: remove) { Image(systemName: "xmark").font(uiFont(9, weight: .medium)).frame(width: 16, height: 20) }
                 .buttonStyle(ReaderButtonStyle()).accessibilityLabel(bilingual("移除引用", "Remove attachment"))
-        }.font(.system(size: 12, weight: .medium)).foregroundStyle(accent).padding(.leading, 8).padding(.trailing, 3)
+        }.font(uiFont(12, weight: .medium)).foregroundStyle(accent).padding(.leading, 8).padding(.trailing, 3)
             .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6)).help(title).disabled(r.sending)
     }
 }

@@ -24,7 +24,7 @@ struct PinColorEditor: View {
                         Circle().fill(Color(nsColor: ink.color)).frame(width: 25, height: 25)
                             .overlay {
                                 if selected == preset {
-                                    Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.black)
+                                    Image(systemName: "checkmark").font(uiFont(12, weight: .bold)).foregroundStyle(.black)
                                 }
                             }
                     }.buttonStyle(.plain).help(ink.title).accessibilityLabel(ink.title)

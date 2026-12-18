@@ -1,5 +1,21 @@
 import SwiftUI
 
+// One place for interface metrics, so the text-size setting reaches every control.
+enum UIMetrics {
+    static let scales: [Double] = [1, 1.1, 1.25]
+    private static let lock = NSLock()
+    private static var current: CGFloat = 1
+    static var scale: CGFloat {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+    static func apply(_ value: Double) { scale = scales.contains(value) ? CGFloat(value) : 1 }
+}
+
+func uiFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+    .system(size: size * UIMetrics.scale, weight: weight)
+}
+
 enum PaperStyle {
     static let paper = Color(nsColor: .windowBackgroundColor)
     static let surface = Color(nsColor: .controlBackgroundColor)
@@ -18,16 +34,30 @@ private struct HoverHighlight: ViewModifier {
     let radius: CGFloat
     var pressed = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
+
+    private var fill: Double {
+        guard enabled else { return 0 }
+        let base = pressed ? 0.10 : (hovered ? 0.06 : 0)
+        return base * (contrast == .increased ? 1.7 : 1)
+    }
 
     func body(content: Content) -> some View {
         content.overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(Color.primary.opacity(enabled ? (pressed ? 0.10 : hovered ? 0.06 : 0) : 0))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovered)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
+                .fill(Color.primary.opacity(fill))
+                .animation(reduceMotion || pressed ? nil : .easeOut(duration: 0.09), value: fill)
                 .allowsHitTesting(false).accessibilityHidden(true)
+        }.overlay {
+            if focused && enabled {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(PaperStyle.accent, lineWidth: 2)
+                    .padding(-1.5)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
         }.onHover { hovered = $0 }
     }
 }
@@ -47,7 +77,7 @@ struct GlyphButton: View {
     var action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+            Image(systemName: symbol).font(uiFont(14, weight: .medium))
                 .frame(width: 30, height: 29)
                 .foregroundStyle(active ? PaperStyle.accent : PaperStyle.text)
                 .background(active ? PaperStyle.tint : .clear,
@@ -63,10 +93,10 @@ struct SectionEmpty: View {
     var action: (() -> Void)? = nil
     var body: some View {
         VStack(spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 24, weight: .regular))
+            Image(systemName: symbol).font(uiFont(24, weight: .regular))
                 .foregroundStyle(.secondary).padding(.bottom, 2).accessibilityHidden(true)
-            Text(title).font(.system(size: 16, weight: .semibold))
-            if !detail.isEmpty { Text(detail).font(.system(size: 14)).foregroundStyle(PaperStyle.muted).multilineTextAlignment(.center).lineSpacing(3) }
+            Text(title).font(uiFont(16, weight: .semibold))
+            if !detail.isEmpty { Text(detail).font(uiFont(14)).foregroundStyle(PaperStyle.muted).multilineTextAlignment(.center).lineSpacing(3) }
             if let actionTitle, let action {
                 Button(actionTitle, action: action).buttonStyle(.bordered).padding(.top, 4)
             }
@@ -127,18 +157,34 @@ private struct SidebarSegments: NSViewRepresentable {
     }
 }
 
+private struct SidebarSurfaceStyle: ViewModifier {
+    let field: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let strong = contrast == .increased
+        if field {
+            content
+                .background(Color.primary.opacity(strong ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 6))
+                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(strong ? 0.32 : 0.07), lineWidth: strong ? 1 : 0.6).allowsHitTesting(false) }
+        } else {
+            content
+                .background(PaperStyle.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(strong ? 0.32 : 0.09), lineWidth: strong ? 1 : 0.7).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
+        }
+    }
+}
+
 extension View {
     func hoverHighlight(radius: CGFloat = 6) -> some View {
         modifier(HoverHighlight(radius: radius))
     }
 
     func sidebarCardSurface() -> some View {
-        background(PaperStyle.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09), lineWidth: 0.7).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
+        modifier(SidebarSurfaceStyle(field: false))
     }
     func sidebarFieldSurface() -> some View {
-        background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.07), lineWidth: 0.6).allowsHitTesting(false) }
+        modifier(SidebarSurfaceStyle(field: true))
     }
 }

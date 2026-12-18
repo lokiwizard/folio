@@ -32,6 +32,8 @@ private final class LinkHandler: NSObject, PDFViewDelegate {
 final class PaperView: PDFView {
     private let links = LinkHandler()
     weak var reader: Reader?
+    weak var selectionBar: NSView?
+    weak var highlightPalette: NSView?
     private let marquee = Marquee()
     private var start: CGPoint?
     private weak var startPage: PDFPage?
@@ -89,6 +91,11 @@ final class PaperView: PDFView {
         super.layout()
         if let found = documentView?.enclosingScrollView?.contentView, found !== clip {
             if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+            // A legacy scroller would sit permanently over the page and crowd the reading bar.
+            if let scroll = documentView?.enclosingScrollView {
+                if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+                scroll.autohidesScrollers = true
+            }
             clip = found
             found.postsBoundsChangedNotifications = true
             scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: found, queue: .main) { [weak self] _ in
@@ -150,9 +157,16 @@ final class PaperView: PDFView {
         if (window as? ReaderWindow)?.selectingTextIn === self { return .iBeam }
         return area.contains(.textArea) || area.contains(.textFieldArea) ? .iBeam : .arrow
     }
+    func selectionControlsContain(_ point: CGPoint) -> Bool {
+        guard let window, reader?.selectionFrame != nil else { return false }
+        if let popup = highlightPalette?.window, popup !== window, popup.isVisible,
+           popup.frame.contains(window.convertPoint(toScreen: point)) { return true }
+        guard let bar = selectionBar, bar.window === window, !bar.isHiddenOrHasHiddenAncestor else { return false }
+        return bar.bounds.contains(bar.convert(point, from: nil))
+    }
     override func setCursorFor(_ area: PDFAreaOfInterest) {
-        // PDFKit can refresh tracking areas during a scroll, including over the native thumb.
-        if let window = window as? ReaderWindow, window.selectingTextIn !== self, window.pointerIsOverScroller(in: self) {
+        // PDFKit may refresh the cursor for text behind the selection tools or a scroller.
+        if let window = window as? ReaderWindow, window.selectingTextIn !== self, window.pointerIsOverPaperControl(in: self) {
             NSCursor.arrow.set()
         } else { readingCursor(for: area).set() }
     }
@@ -290,9 +304,13 @@ final class PaperView: PDFView {
         } else if let hit = reader.focusedHighlight, let page = document?.safePage(hit.line.page) {
             area = convert(hit.line.rect, from: page).intersection(visibleRect)
         } else if reader.hasText, (window as? ReaderWindow)?.selectingTextIn !== self, let selection = currentSelection {
-            guard let page = visiblePages.first(where: { selection.pages.contains($0) &&
-                convert(selection.bounds(for: $0), from: $0).intersects(visibleRect) }) else { return nil }
-            area = convert(selection.bounds(for: page), from: page).intersection(visibleRect)
+            let pages = selection.pages
+            var visible = CGRect.null
+            for page in visiblePages where pages.contains(page) {
+                visible = convert(selection.bounds(for: page), from: page).intersection(visibleRect)
+                if !visible.isEmpty { break }
+            }
+            area = visible
         } else { return nil }
         guard !area.isNull, area.width > 0, area.height > 0 else { return nil }
         return CGRect(x: area.minX - bounds.minX, y: isFlipped ? area.minY - bounds.minY : bounds.maxY - area.maxY,

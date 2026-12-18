@@ -22,7 +22,7 @@ struct PaperPromptEditor: View {
                             let id = prompt.id
                             HStack(alignment: .top, spacing: 8) {
                                 TextField(bilingual("输入问题", "Enter a question"), text: $prompt.displayText, axis: .vertical)
-                                    .textFieldStyle(.plain).font(.system(size: 15)).lineLimit(1...6)
+                                    .textFieldStyle(.plain).font(uiFont(15)).lineLimit(1...6)
                                     .focused($focused, equals: id).padding(.vertical, 5)
                                 GlyphButton(symbol: "trash", title: bilingual("删除提示词", "Delete prompt")) {
                                     draft.removeAll { $0.id == id }

@@ -48,11 +48,11 @@ private struct EdgeBadge: View {
         let tint = Color(nsColor: .systemRed)
         HStack(spacing: 0) {
             if armed {
-                Text(L("松开删除")).font(.system(size: 12, weight: .semibold))
+                Text(L("松开删除")).font(uiFont(12, weight: .semibold))
                     .fixedSize().padding(.leading, 11).transition(.opacity)
             }
             Image(systemName: armed ? "trash.fill" : "trash")
-                .font(.system(size: 14, weight: .medium)).frame(width: 28)
+                .font(uiFont(14, weight: .medium)).frame(width: 28)
         }.frame(height: 28)
             .foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.74, blue: 0.72) : Color(red: 0.60, green: 0.19, blue: 0.20))
             .background { Capsule().fill(PaperStyle.surface).overlay { Capsule().fill(tint.opacity(armed ? 0.16 : 0.08)) } }

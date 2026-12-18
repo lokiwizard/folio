@@ -73,13 +73,98 @@ function readTable(source, header, separatorStart, formulas) {
     return {viewport, next};
 }
 
+const languageLabels = new Map(Object.entries({
+    py: "Python", python: "Python", python3: "Python", js: "JavaScript", javascript: "JavaScript",
+    ts: "TypeScript", typescript: "TypeScript", swift: "Swift", cpp: "C++", "c++": "C++", c: "C",
+    cs: "C#", "c#": "C#", java: "Java", go: "Go", rs: "Rust", rust: "Rust", json: "JSON",
+    bash: "Bash", sh: "Shell", shell: "Shell", zsh: "Zsh", sql: "SQL", yaml: "YAML", md: "Markdown"
+}));
+const keywords = new Set(("and as async await break case catch class const continue def defer do elif else enum " +
+    "except export extends false False finally fn for from func function guard if import in is let match " +
+    "mut new nil None not null of or pass private public raise return self static struct switch throw " +
+    "true True try type var void while with yield").split(" "));
+
+// Keep source text intact for selection and copying, even for HTML and incomplete streams.
+function paintCode(code, text, language) {
+    if (!language || language === "Markdown" || text.length > 64000) {
+        code.textContent = text;
+        return;
+    }
+    const comment = /^(Python|Bash|Shell|Zsh|YAML)$/.test(language) ? /#[^\n\r]*/ :
+        language === "SQL" ? /--[^\n\r]*/ : /\/\/[^\n\r]*|\/\*[\s\S]*?\*\//;
+    const token = /("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`)|(\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b[A-Za-z_]\w*\b/;
+    const tokens = new RegExp("(" + comment.source + ")|" + token.source, "g");
+    let start = 0;
+    for (const match of text.matchAll(tokens)) {
+        const [value, note, literal, number] = match;
+        const style = note ? "comment" : literal ? "string" : number ? "number" : keywords.has(value) ? "keyword" : "";
+        if (!style) continue;
+        const span = document.createElement("span");
+        span.className = style;
+        span.textContent = value;
+        code.append(text.slice(start, match.index), span);
+        start = match.index + value.length;
+    }
+    code.append(text.slice(start));
+}
+
+function codeBlock(text, info, previous) {
+    const chinese = document.documentElement.lang === "zh-Hans";
+    const language = languageLabels.get(info.toLowerCase());
+    const name = language || info || (chinese ? "代码" : "Code");
+    // A new chunk below a finished example should not tokenize that example again.
+    if (previous && previous.lang === document.documentElement.lang &&
+        previous.querySelector(".code-header span").textContent === name &&
+        previous.querySelector("code").textContent === text) return previous;
+    const block = document.createElement("section");
+    block.className = "code-block";
+    block.lang = document.documentElement.lang;
+    const header = document.createElement("div");
+    header.className = "code-header";
+    const label = document.createElement("span");
+    label.textContent = name;
+    const wrap = document.createElement("button");
+    wrap.className = "wrap-code";
+    wrap.textContent = chinese ? "换行" : "Wrap";
+    wrap.title = chinese ? "自动换行" : "Wrap lines";
+    function setWrap(enabled) {
+        block.classList.toggle("wrapped", enabled);
+        wrap.setAttribute("aria-pressed", String(enabled));
+    }
+    setWrap(previous?.classList.contains("wrapped") ?? false);
+    wrap.onclick = () => setWrap(!block.classList.contains("wrapped"));
+    const copy = document.createElement("button");
+    copy.className = "copy-code";
+    const title = chinese ? "复制" : "Copy";
+    copy.textContent = title;
+    copy.setAttribute("aria-label", chinese ? "复制代码" : "Copy code");
+    copy.disabled = !text;
+    let timer;
+    copy.onclick = async event => {
+        if (!event.isTrusted) return;
+        let ok = false;
+        try { ok = await window.webkit.messageHandlers.copyCode.postMessage(text); } catch {}
+        copy.textContent = ok ? (chinese ? "已复制" : "Copied") : (chinese ? "复制失败" : "Copy failed");
+        clearTimeout(timer);
+        timer = setTimeout(() => { copy.textContent = title; }, 1500);
+    };
+    header.append(label, wrap, copy);
+    const pre = document.createElement("pre");
+    pre.tabIndex = 0;
+    const code = document.createElement("code");
+    paintCode(code, text, language);
+    pre.append(code);
+    block.append(header, pre);
+    return block;
+}
+
 // Build prose and code as text nodes. Only KaTeX creates math markup.
-function appendMarkdown(source, nodes, formulas, allowBlocks, passage = false) {
+function appendMarkdown(source, nodes, formulas, allowBlocks, passage = false, blocks = []) {
     const tokens = passage ? /`+|\\\$|\$\$|\\\(|\\\[|\$(?!\s)/g :
         allowBlocks ? new RegExp(answerTokens) : new RegExp(inlineTokens, "g");
     let target = nodes;
     let emphasis = "";
-    let start = 0, match;
+    let start = 0, blockIndex = 0, match;
     while ((match = tokens.exec(source))) {
         const [, hashes, title, fence, header] = match;
         if (header !== undefined) {
@@ -113,13 +198,17 @@ function appendMarkdown(source, nodes, formulas, allowBlocks, passage = false) {
             continue;
         }
         if (fence) {
-            const closing = new RegExp("^ {0,3}" + fence[0] + "{" + fence.length + ",}[ \\t]*(?=\\r?$)", "gm");
+            const info = match[0].trimStart().slice(fence.length).trim().split(/\s+/, 1)[0];
+            const closing = new RegExp("^ {0,3}" + fence[0] + "{" + fence.length + ",}[ \\t]*(?:\\r\\n?|\\n|$)", "gm");
             closing.lastIndex = tokens.lastIndex;
-            tokens.lastIndex = closing.exec(source) ? closing.lastIndex : source.length;
-            const code = document.createElement("code");
-            code.textContent = source.slice(match.index, tokens.lastIndex);
-            target.append(source.slice(start, match.index), code);
-            start = tokens.lastIndex;
+            const end = closing.exec(source);
+            const text = source.slice(tokens.lastIndex, end ? end.index : source.length);
+            target.append(source.slice(start, match.index).replace(/(?:\r?\n){1,2}$/, ""));
+            if (emphasis) nodes.append(emphasis, ...target.childNodes);
+            target = nodes;
+            emphasis = "";
+            nodes.append(codeBlock(end ? text.replace(/\r?\n$/, "") : text, info, blocks[blockIndex++]));
+            start = tokens.lastIndex = end ? closing.lastIndex : source.length;
             continue;
         }
         const open = match[0];
@@ -148,7 +237,8 @@ function appendMarkdown(source, nodes, formulas, allowBlocks, passage = false) {
             const code = document.createElement("code");
             const closeAt = source.indexOf(open, tokens.lastIndex);
             tokens.lastIndex = closeAt < 0 ? source.length : closeAt + open.length;
-            code.textContent = source.slice(match.index, tokens.lastIndex);
+            code.textContent = passage || closeAt < 0 ? source.slice(match.index, tokens.lastIndex)
+                : source.slice(match.index + open.length, closeAt);
             target.append(code);
             start = tokens.lastIndex;
             continue;
@@ -196,20 +286,23 @@ function renderContent(source, node, passage = false) {
     }
     const nodes = document.createDocumentFragment();
     const formulas = new Map();
-    appendMarkdown(source, nodes, formulas, true, passage);
+    const scrollable = ".answer-table, .code-block pre";
+    const offsets = Array.from(node.querySelectorAll(scrollable), t => t.scrollLeft);
+    appendMarkdown(source, nodes, formulas, true, passage, node.querySelectorAll(".code-block"));
     previousFormulas = formulas;
-    const offsets = Array.from(node.querySelectorAll(".answer-table"), t => t.scrollLeft);
     node.replaceChildren(nodes);
     if (offsets.some(x => x !== 0)) {
-        node.querySelectorAll(".answer-table").forEach((t, i) => { if (offsets[i]) t.scrollLeft = offsets[i]; });
+        node.querySelectorAll(scrollable).forEach((t, i) => { if (offsets[i]) t.scrollLeft = offsets[i]; });
     }
 }
 
-function renderAnswer(source, dark, passageSize = 0) {
+function renderAnswer(source, dark, passage, size, language) {
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
-    answer.classList.toggle("passage", passageSize > 0);
-    answer.style.fontSize = passageSize > 0 ? passageSize + "px" : "";
-    renderContent(source, answer, passageSize > 0);
+    document.documentElement.classList.toggle("dark", dark);
+    document.documentElement.lang = language;
+    answer.classList.toggle("passage", passage);
+    answer.style.fontSize = size + "px";
+    renderContent(source, answer, passage);
 }
 
 new ResizeObserver(() => {

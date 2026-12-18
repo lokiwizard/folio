@@ -6,11 +6,6 @@ enum Ink: String, Codable, CaseIterable, Identifiable {
     case rose, sage, gold, blue, violet
     var id: Self { self }
     var title: String { switch self { case .rose: L("红色"); case .sage: L("绿色"); case .gold: L("黄色"); case .blue: L("蓝色"); case .violet: L("紫色") } }
-    func highlight(in rect: CGRect) -> PDFAnnotation {
-        let annotation = PDFAnnotation(bounds: rect, forType: .highlight, withProperties: nil)
-        annotation.color = color.withAlphaComponent(0.48)
-        return annotation
-    }
     var color: NSColor {
         let rgb: (CGFloat, CGFloat, CGFloat)
         switch self {
@@ -30,6 +25,22 @@ struct SemanticTag: Codable, Identifiable, Equatable {
     var ink: Ink
     var preset: String?
     var overridesSourceColor: Bool?
+    // Retain the original five ink identifiers for older libraries.
+    var customColor: PinColor?
+    var color: NSColor { customColor?.color ?? ink.color }
+    mutating func setColor(_ value: PinColor) {
+        if let original = Ink.allCases.first(where: { PinColor($0.color) == value }) {
+            ink = original
+            customColor = nil
+        } else {
+            customColor = value
+        }
+    }
+    func highlight(in rect: CGRect) -> PDFAnnotation {
+        let annotation = PDFAnnotation(bounds: rect, forType: .highlight, withProperties: nil)
+        annotation.color = color.withAlphaComponent(0.48)
+        return annotation
+    }
     var displayName: String { preset == name ? L(name) : name }
     static let general = Self(id: UUID(uuidString: "5B63AB57-722D-43A0-96F1-580DC2802AF4")!, name: "默认", ink: .gold, preset: "默认")
     static let initial = [Self(name: "局限", ink: .rose, preset: "局限"), Self(name: "疑问", ink: .blue, preset: "疑问"),
@@ -71,8 +82,14 @@ struct Excerpt: Codable, Identifiable {
     }
 }
 
-struct PinColor: Codable, Equatable {
+struct PinColor: Codable, Hashable {
     let red, green, blue: UInt8
+
+    init(rgb: UInt32) {
+        red = UInt8(truncatingIfNeeded: rgb >> 16)
+        green = UInt8(truncatingIfNeeded: rgb >> 8)
+        blue = UInt8(truncatingIfNeeded: rgb)
+    }
 
     init?(_ color: NSColor) {
         guard let rgb = color.usingColorSpace(.sRGB) else { return nil }
@@ -145,10 +162,12 @@ struct PaperPrompt: Codable, Identifiable, Equatable {
 struct Preferences: Codable {
     static let memoFontSizes = 10...32
     static let defaultMemoFontSize = 14
+    static let uiScales = UIMetrics.scales
     var language: InterfaceLanguage?
     var appearance: InterfaceAppearance?
     var glassStrength: Double?
     var memoFontSize: Int?
+    var uiScale: Double?
     var paperPrompts: [PaperPrompt]?
     var tags = SemanticTag.initial
     var defaultTagID: UUID?
@@ -158,7 +177,7 @@ struct Preferences: Codable {
 
     mutating func migratePresetColors() -> Bool {
         var changed = false
-        for i in tags.indices where tags[i].overridesSourceColor != true {
+        for i in tags.indices where tags[i].overridesSourceColor != true && tags[i].customColor == nil {
             switch (tags[i].preset, tags[i].ink) {
             case ("疑问", .rose): tags[i].ink = .blue
             case ("写作参考", .gold): tags[i].ink = .violet

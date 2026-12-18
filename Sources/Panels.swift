@@ -3,7 +3,10 @@ import PDFKit
 
 struct NavigationPane: View {
     @ObservedObject var r: Reader
+    let paneWidth: CGFloat
     @State private var editing: Bookmark?
+    // Thumbnails follow the pane instead of leaving a wide sidebar half empty.
+    private var thumbWidth: CGFloat { min(220, max(96, paneWidth - 30)) }
     var body: some View {
         VStack(spacing: 0) {
             SidebarTabs(items: NavigationTab.allCases, selection: r.nav, title: { L($0.rawValue) }, select: { r.nav = $0 })
@@ -14,7 +17,7 @@ struct NavigationPane: View {
                     ScrollView {
                         LazyVStack(spacing: 9) {
                             ForEach(0..<(r.document?.pageCount ?? 0), id: \.self) { i in
-                                PageThumb(r: r, index: i).id(i)
+                                PageThumb(r: r, index: i, width: thumbWidth).id(i)
                             }
                         }.padding(9)
                     }.onAppear { proxy.scrollTo(r.pageIndex, anchor: .center) }
@@ -51,7 +54,8 @@ struct NavigationPane: View {
                 }
             }
             Spacer(minLength: 0)
-        }.background(SidebarSurface(strength: r.glassStrength)).sheet(item: $editing) { mark in
+        }.background(SidebarSurface(strength: r.glassStrength))
+            .sheet(item: $editing) { mark in
             EditTextSheet(title: L("重命名书签"), initial: mark.displayName, multiline: false) { text in
                 if let index = r.state.bookmarks.firstIndex(where: { $0.id == mark.id }) { r.state.bookmarks[index].name = text; r.state.bookmarks[index].automatic = false }
             }
@@ -61,6 +65,7 @@ struct NavigationPane: View {
 private struct PageThumb: View {
     @ObservedObject var r: Reader
     let index: Int
+    let width: CGFloat
     @State private var image: CGImage?
     var body: some View {
         let request = PageThumbnailRequest(page: index, rotation: r.state.rotations[index], marksRevision: r.thumbnailMarksRevision)
@@ -72,7 +77,7 @@ private struct PageThumb: View {
                 }
                 .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                 .overlay { if r.pageIndex == index { Rectangle().strokeBorder(PaperStyle.accent, lineWidth: 2) } }
-                .frame(width: 122, height: 150)
+                .frame(width: width, height: width * 150 / 122)
                 Text(pageName(index)).font(InspectorType.detail.monospacedDigit())
                     .foregroundStyle(r.pageIndex == index ? PaperStyle.accent : PaperStyle.muted)
             }.padding(.vertical, 6).frame(maxWidth: .infinity).contentShape(Rectangle())
@@ -286,7 +291,7 @@ struct Inspector: View {
                             }, memoTitle: entry.note.isEmpty ? bilingual("添加备注", "Add comment") : L("编辑备注"),
                                         editMemo: { editing = entry }, drag: drag, commit: r.moveCard) {
                                 HStack(spacing: 6) {
-                                    if let tag { Circle().fill(Color(nsColor: tag.ink.color)).frame(width: 7, height: 7) }
+                                    if let tag { Circle().fill(Color(nsColor: tag.color)).frame(width: 7, height: 7) }
                                     else { Image(systemName: "note.text").foregroundStyle(.secondary) }
                                     if let title = entry.customTitle {
                                         Text(title).font(InspectorType.control.weight(.semibold)).lineLimit(1).help(title).layoutPriority(1)
@@ -475,6 +480,68 @@ struct TranscriptScrollMarker: NSViewRepresentable {
     func makeNSView(context: Context) -> Marker { Marker() }
     func updateNSView(_ view: Marker, context: Context) { view.update(conversation: conversation, sending: sending, showsPrompts: showsPrompts) }
 }
+private struct QuestionRow: View {
+    let prompt: PaperPrompt
+    let choose: () -> Void
+    private let titleFont = uiFont(14.5)
+    @State private var hovered = false
+
+    private var symbol: String {
+        guard prompt.english != nil else { return "text.quote" }
+        switch prompt.id {
+        case "problem": return "scope"
+        case "evidence": return "chart.bar"
+        case "method": return "point.3.connected.trianglepath.dotted"
+        case "comparison": return "arrow.left.arrow.right"
+        case "limitations": return "magnifyingglass"
+        default: return "text.quote"
+        }
+    }
+    var body: some View {
+        Button(action: choose) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: symbol).font(uiFont(14)).frame(width: 18)
+                    .foregroundStyle(hovered ? PaperStyle.accent : PaperStyle.muted)
+                Text(verbatim: prompt.displayText).font(titleFont).multilineTextAlignment(.leading)
+                    .lineSpacing(2).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "arrow.up.left").font(uiFont(11, weight: .medium))
+                    .foregroundStyle(.secondary).opacity(hovered ? 1 : 0)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 11).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(ReaderButtonStyle(radius: 8)).onHover { hovered = $0 }
+            .accessibilityLabel(prompt.displayText).help(prompt.displayText)
+    }
+}
+
+private struct AnswerActions: View {
+    let text: String
+    let time: Date?
+    let pasteboard: NSPasteboard
+    var language = UIStrings.language
+    var font = uiFont(12)
+    @State private var copied = false
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                pasteboard.clearContents()
+                copied = pasteboard.setString(text, forType: .string)
+            } label: {
+                Label(language == .chinese ? (copied ? "已复制" : "复制回答") : (copied ? "Copied" : "Copy response"),
+                      systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .padding(.horizontal, 5).frame(height: 24).contentShape(Rectangle())
+            }.buttonStyle(ReaderButtonStyle(radius: 5))
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !Task.isCancelled { copied = false }
+                }
+            Spacer(minLength: 0)
+            if let time { Text(time, format: .dateTime.hour().minute()).monospacedDigit() }
+        }.font(font).foregroundStyle(.secondary)
+    }
+}
+
 struct ChatPane: View {
     @ObservedObject var r: Reader
     @State private var deleting: UUID?
@@ -492,51 +559,31 @@ struct ChatPane: View {
         let turns = r.chat.filter { $0.role == "user" } + (r.pendingTurn.map { [$0] } ?? [])
         let showsPrompts = r.chat.isEmpty && !r.sending && r.citation == nil && r.attachments.isEmpty
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Menu {
-                    ForEach(r.conversations) { session in
-                        Button(session.title) { r.openChat(session) }
-                    }
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                        Text(r.conversations.first { $0.id == r.conversationID }?.title ?? bilingual("聊天记录", "Chat history"))
-                            .font(InspectorType.control).lineLimit(1)
-                    }
-                }.menuStyle(.borderlessButton).disabled(r.conversations.isEmpty)
-                Spacer(minLength: 0)
-                Button { editingPrompts = true } label: {
-                    Text(bilingual("提示词", "Prompts")).font(InspectorType.control).fixedSize().padding(.horizontal, 7).frame(height: 29)
-                }.buttonStyle(ReaderButtonStyle()).help(bilingual("编辑全文提示词", "Edit full-paper prompts"))
-                GlyphButton(symbol: "plus", title: bilingual("新对话", "New chat")) { r.resetChat(); r.composerOpen = true }
-                if r.conversations.contains(where: { $0.id == r.conversationID }) {
-                    GlyphButton(symbol: "trash", title: bilingual("删除对话", "Delete chat")) { deleting = r.conversationID }
-                }
-            }.padding(10)
+            toolbar
             Divider()
             HStack(spacing: 0) {
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 16) {
                             if showsPrompts {
-                                ForEach(r.paperPrompts) { prompt in
-                                    Button {
-                                        r.wholePaper = true; r.question = prompt.displayText; r.composerOpen = true
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Text(verbatim: prompt.displayText).lineLimit(3).multilineTextAlignment(.leading)
-                                            Spacer()
-                                            Image(systemName: "arrow.up.left").font(.caption).accessibilityHidden(true)
-                                        }.font(InspectorType.detail).padding(11)
-                                            .background(PaperStyle.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: 9))
-                                            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(PaperStyle.line, lineWidth: 0.5) }
-                                    }.buttonStyle(ReaderButtonStyle())
+                                if r.paperPrompts.isEmpty {
+                                    SectionEmpty(symbol: "text.bubble", title: bilingual("向论文提问", "Ask about this paper"),
+                                                 detail: "", actionTitle: bilingual("添加提示词", "Add a prompt")) { editingPrompts = true }
+                                } else {
+                                    VStack(spacing: 1) {
+                                        ForEach(r.paperPrompts) { prompt in
+                                            QuestionRow(prompt: prompt) {
+                                                r.wholePaper = true; r.question = prompt.displayText; r.composerOpen = true
+                                            }
+                                            if prompt.id != r.paperPrompts.last?.id { Divider().padding(.leading, 37).opacity(0.5) }
+                                        }
+                                    }
                                 }
                             }
                             // Virtualize history only. The live row must keep receiving updates
                             // while the transcript follows the bottom or the user reads above it.
                             if !r.chat.isEmpty {
-                                LazyVStack(alignment: .leading, spacing: 12) {
+                                LazyVStack(alignment: .leading, spacing: 16) {
                                     ForEach(r.chat) { line in
                                         bubble(line.role, line.bubbleText, selection: line.selection, time: line.createdAt).contextMenu {
                                             if line.role == "user" {
@@ -548,14 +595,12 @@ struct ChatPane: View {
                                     }
                                 }
                             }
-                            if !r.sending, let pending = r.citation {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(bilingual("待发送的选区", "Selected for your next question")).font(InspectorType.control)
-                                    SourceChips(r: r, cite: pending)
-                                    Text(verbatim: pending.text).font(InspectorType.detail).textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+                            if !r.sending, let pending = r.citation { quotation(pending) }
+                            if !r.sending && r.chat.isEmpty && !r.attachments.isEmpty {
+                                ForEach(r.attachments) { item in
+                                    Label(item.label, systemImage: item.symbol).font(InspectorType.detail)
+                                        .foregroundStyle(.secondary).lineLimit(2)
+                                }
                             }
                             if r.sending {
                                 if let turn = r.pendingTurn {
@@ -569,7 +614,8 @@ struct ChatPane: View {
                                 }
                                 else { bubble("assistant", r.partialAnswer, streaming: true) }
                             }
-                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.leading, showsPrompts ? 7 : 14).padding(.trailing, showsPrompts ? 7 : (turns.isEmpty ? 14 : 3))
+                            .padding(.vertical, showsPrompts ? 5 : 14).frame(maxWidth: .infinity, alignment: .leading)
                             .background { TranscriptScrollMarker(conversation: r.conversationID, sending: r.sending, showsPrompts: showsPrompts) }
                     }.onChange(of: jump) { _, id in
                         if let id { reader.scrollTo(id, anchor: .top) }
@@ -583,12 +629,12 @@ struct ChatPane: View {
                     }
                 }
             }
+            .background(PaperStyle.surface.opacity(0.52))
             .onChange(of: r.conversationID) { _, _ in selectedTurn = nil; jump = nil; scrollMarker?.awaitingJump = nil }
             .onChange(of: turns.map(\.id)) { _, ids in
                 if let selectedTurn, !ids.contains(selectedTurn) { self.selectedTurn = nil }
                 if let jump, !ids.contains(jump) { self.jump = nil; scrollMarker?.awaitingJump = nil }
             }
-            if r.sending { Button(bilingual("停止回答", "Stop response"), action: r.stopAnswer).padding(8) }
         }.sheet(isPresented: $editingPrompts) {
             PaperPromptEditor(prompts: r.paperPrompts, save: r.savePaperPrompts)
         }.alert(bilingual("删除这段对话？", "Delete this conversation?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
@@ -596,28 +642,65 @@ struct ChatPane: View {
             Button(L("取消"), role: .cancel) {}
         }
     }
+    private var toolbar: some View {
+        let current = r.conversations.first { $0.id == r.conversationID }
+        let title = current?.title ?? (r.citation != nil ? bilingual("选区提问", "Selection") :
+            r.wholePaper ? bilingual("全文提问", "Full paper") : L("新对话"))
+        return HStack(spacing: 4) {
+            if r.conversations.isEmpty {
+                Text(title).font(uiFont(15, weight: .semibold)).padding(.leading, 5)
+            } else {
+                Menu {
+                    ForEach(r.conversations) { session in
+                        Button { r.openChat(session) } label: {
+                            if session.id == current?.id { Label(session.title, systemImage: "checkmark") }
+                            else { Text(verbatim: session.title) }
+                        }
+                    }
+                    if current != nil {
+                        Divider()
+                        Button(bilingual("删除对话", "Delete chat"), role: .destructive) { deleting = r.conversationID }
+                    }
+                } label: {
+                    Label(bilingual("对话记录", "History"), systemImage: "clock.arrow.circlepath").font(InspectorType.control)
+                }.menuStyle(.borderlessButton).help(bilingual("聊天记录", "Chat history"))
+            }
+            Spacer(minLength: 0)
+            Button { editingPrompts = true } label: {
+                Text(bilingual("提示词", "Prompts")).font(uiFont(13, weight: .medium))
+                    .fixedSize().padding(.horizontal, 7).frame(height: 28)
+            }.buttonStyle(ReaderButtonStyle()).foregroundStyle(.secondary).help(bilingual("编辑全文提示词", "Edit full-paper prompts"))
+            if r.sending {
+                GlyphButton(symbol: "stop.circle", title: bilingual("停止回答", "Stop response"), action: r.stopAnswer)
+            } else {
+                GlyphButton(symbol: "square.and.pencil", title: bilingual("新对话", "New chat")) { r.resetChat(); r.composerOpen = true }
+            }
+        }.lineLimit(1).padding(.horizontal, 9).padding(.top, 2).padding(.bottom, 8)
+    }
+    private func quotation(_ selection: Citation) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SourceChips(r: r, cite: selection)
+            Text(verbatim: selection.text).font(InspectorType.detail).foregroundStyle(.secondary)
+                .lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.padding(.leading, 10).frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) { Capsule().fill(PaperStyle.accent.opacity(0.48)).frame(width: 2) }
+    }
     private func bubble(_ role: String, _ text: String, selection: Citation? = nil, time: Date? = nil, streaming: Bool = false) -> some View {
         let user = role == "user"
-        return VStack(alignment: user ? .trailing : .leading, spacing: 6) {
-            if user, let time {
-                Text(time, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+        return VStack(alignment: user ? .trailing : .leading, spacing: 8) {
+            if let selection { quotation(selection) }
+            if user {
+                Text(verbatim: text).textSelection(.enabled).font(InspectorType.reading).lineSpacing(3)
+                    .padding(.horizontal, 13).padding(.vertical, 9)
+                    .background(PaperStyle.accent.opacity(0.11), in: UnevenRoundedRectangle(
+                        topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14))
+                    .padding(.leading, 20)
+            } else {
+                MathAnswer(text: text, streaming: streaming, pasteboard: r.imagePasteboard, language: r.language,
+                           fontSize: 15.5 * r.uiScale)
+                if !streaming { AnswerActions(text: text, time: time, pasteboard: r.imagePasteboard, language: r.language) }
             }
-            if let selection {
-                VStack(alignment: .leading, spacing: 5) {
-                    SourceChips(r: r, cite: selection)
-                    Text(verbatim: selection.text).font(InspectorType.detail).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }.padding(.leading, 9).frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(alignment: .leading) { Rectangle().fill(PaperStyle.accent.opacity(0.5)).frame(width: 2) }
-            }
-            Group {
-                if user { Text(text).textSelection(.enabled).font(InspectorType.reading).lineSpacing(4) }
-                else { MathAnswer(text: text, streaming: streaming) }
-            }
-                .padding(.horizontal, user ? 10 : 0).padding(.vertical, user ? 8 : 0)
-                .background { if user { RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.055)) } }
-        }.padding(.leading, user ? 18 : 0)
+        }
             .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
             .accessibilityElement(children: .contain).accessibilityLabel(user ? L("提问") : L("回答"))
     }
@@ -630,7 +713,7 @@ private struct SourceChips: View {
             HStack {
                 ForEach(cite.pages, id: \.self) { page in
                     Button { if let a = cite.anchors.first(where: { $0.page == page }) { r.go(a) } } label: {
-                        Label(pageName(page), systemImage: "arrow.up.left").font(InspectorType.detail)
+                        Label(pageName(page), systemImage: "arrow.up.right").font(uiFont(13, weight: .medium))
                     }.buttonStyle(ReaderButtonStyle()).foregroundStyle(PaperStyle.accent)
                 }
             }

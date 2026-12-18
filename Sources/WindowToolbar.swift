@@ -42,7 +42,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         if reading != hasPaper || language != r.language {
             reading = hasPaper; language = r.language
             let leading = ["navigation", "back"].map(NSToolbarItem.Identifier.init(_:))
-            let trailing = (hasPaper ? ["find", "region", "inspector", "more"] : ["language", "settings"]).map(NSToolbarItem.Identifier.init(_:))
+            let trailing = (hasPaper ? ["find", "region", "inspector", "export", "more"] : ["language", "settings"]).map(NSToolbarItem.Identifier.init(_:))
             identifiers = (hasPaper ? leading : []) + [.flexibleSpace] + trailing
             let bar = NSToolbar(identifier: hasPaper ? "FolioReading" : "FolioLibrary")
             bar.delegate = self
@@ -74,6 +74,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         case "find": (symbol, title) = ("magnifyingglass", L("全文查找 ⌘F"))
         case "region": (symbol, title) = ("rectangle.dashed", L("框选图表、公式或扫描页"))
         case "inspector": (symbol, title) = ("sidebar.right", L("显示或收起精读侧栏"))
+        case "export": (symbol, title) = ("square.and.arrow.up", L("导出 Markdown 笔记…"))
         case "more": (symbol, title) = ("ellipsis.circle", L("更多操作"))
         case "language": (symbol, title) = ("globe", L("界面语言"))
         case "settings": (symbol, title) = ("gearshape", L("设置"))
@@ -106,6 +107,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         case "find": if r.showFind { r.dismissFind() } else { r.showFind = true }
         case "region": r.setRegionMode(!r.regionMode)
         case "inspector": panelChange { r.showRight.toggle() }
+        case "export": r.export()
         case "settings": r.settings = true
         default: break
         }
@@ -124,19 +126,20 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     }
     private func moreMenu() -> NSMenu {
         let menu = NSMenu()
-        func entry(_ title: String, _ command: String) {
-            let item = menu.addItem(withTitle: L(title), action: #selector(command(_:)), keyEquivalent: "")
+        // The main menu owns the shortcuts; show them here so the toolbar menu does not hide them.
+        func entry(_ title: String, _ command: String, _ shortcut: String? = nil) {
+            let item = menu.addItem(withTitle: L(title) + (shortcut.map { "   " + $0 } ?? ""), action: #selector(command(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = command
         }
-        entry("打开 PDF…", "open"); entry("返回最近打开", "library")
+        entry("打开 PDF…", "open", "⌘O"); entry("返回最近打开", "library")
         menu.addItem(.separator())
-        entry("添加书签", "bookmark"); entry("导出 Markdown 笔记…", "export")
+        entry("添加书签", "bookmark", "⌘D"); entry("导出 Markdown 笔记…", "export")
         entry("提取页面为 PDF…", "extract")
-        entry("打印…", "print"); entry("打印当前页…", "printPage")
+        entry("打印…", "print", "⌘P"); entry("打印当前页…", "printPage")
         menu.addItem(.separator())
         let language = menu.addItem(withTitle: L("界面语言"), action: nil, keyEquivalent: "")
         language.submenu = languageMenu()
-        entry("设置…", "settings")
+        entry("设置…", "settings", "⌘,")
         return menu
     }
     @objc private func command(_ sender: NSMenuItem) {
